@@ -682,6 +682,7 @@ function startGame(game) {
   if (game === 'memory') { startMemory(); return; }
   if (game === 'fishing') { startFishing(); return; }
   if (game === 'balance') { startBalance(); return; }
+  if (game === 'timing') { startTiming(); return; }
   questions = Array.from({ length: QUESTIONS_PER_SET }, () => GENERATORS[game]());
   renderQuestion();
 }
@@ -1526,6 +1527,135 @@ function toggleWeight(i) {
     setFeedback(`重すぎるよ！いま ${sum}。${q.target} に なるように おもりを はずしてみよう`, 'try');
   } else {
     setFeedback(`あと ${q.target - sum} たりないよ。おもりを 足してみよう`, '');
+  }
+}
+
+/* ============ タイミングストップ ============ */
+// マリオパーティ風のタイミングゲーム：0〜max を往復するはりが今さす数を見て、
+// お題の数で「ストップ！」を押す。はずれても方向のヒント付きで同じ問題に再挑戦。
+// 純粋関数：genTimingRound(course) -> { target, max, prompt }
+//          timingPos(step, max) -> 0..max を往復する位置
+function genTimingRound(c) {
+  if (c === 'kids') {
+    const target = rand(1, 9);
+    return { target, max: 9, prompt: `「${target}」の ときに ストップ！` };
+  }
+  const a = rand(2, 6), b = rand(2, 6);
+  return { target: a * b, max: 36, prompt: `${a} × ${b} の こたえの ときに ストップ！` };
+}
+
+function timingPos(step, max) {
+  const period = 2 * max;
+  const p = step % period;
+  return p <= max ? p : period - p;
+}
+
+let timingState = null;
+
+function startTiming() {
+  timingState = {
+    round: 0,
+    step: 0,
+    timer: null,
+    lock: false,
+    speed: course === 'kids' ? 170 : 95,
+    current: null,
+  };
+  customCleanup = () => {
+    if (timingState && timingState.timer) {
+      clearInterval(timingState.timer);
+      clearTimeout(timingState.timer);
+    }
+    timingState = null;
+  };
+  renderTimingRound();
+  setFeedback('はりが うごいているよ。お題の かずに なったら ストップ！を おしてね', '');
+}
+
+function renderTimingRound() {
+  const st = timingState;
+  if (!st) return;
+  st.current = genTimingRound(course);
+  st.step = 0;
+  st.lock = false;
+  if (st.timer) { clearInterval(st.timer); clearTimeout(st.timer); }
+  $('#progress').textContent = `だい ${st.round + 1} もん ／ ${QUESTIONS_PER_SET} もん`;
+  const box = $('#choices');
+  box.className = 'choices timing-mode';
+  box.innerHTML = '';
+  const stopBtn = document.createElement('button');
+  stopBtn.className = 'choice-btn timing-stop-btn';
+  stopBtn.textContent = '🛑 ストップ！';
+  stopBtn.addEventListener('click', () => stopTiming());
+  box.appendChild(stopBtn);
+  drawTiming();
+  st.timer = setInterval(() => {
+    if (!timingState || timingState !== st) return;
+    st.step++;
+    drawTiming();
+  }, st.speed);
+}
+
+function drawTiming() {
+  const st = timingState;
+  if (!st || !st.current) return;
+  const pos = timingPos(st.step, st.current.max);
+  const pct = (pos / st.current.max) * 100;
+  const tickStep = st.current.max <= 9 ? 1 : 2;
+  let ticks = '';
+  for (let n = 0; n <= st.current.max; n += tickStep) {
+    ticks += `<span class="timing-tick" style="left:${(n / st.current.max) * 100}%">${n}</span>`;
+  }
+  $('#question').innerHTML =
+    `<span class="prompt">⏱️ タイミングストップ</span>` +
+    `<span class="big-word">${st.current.prompt}</span>` +
+    `<span class="timing-current">${pos}</span>` +
+    `<div class="timing-gauge"><div class="timing-marker" style="left:${pct}%">▲</div><div class="timing-ticks">${ticks}</div></div>`;
+}
+
+function stopTiming() {
+  const st = timingState;
+  if (!st || st.lock || !st.current) return;
+  const pos = timingPos(st.step, st.current.max);
+  if (pos === st.current.target) {
+    st.lock = true;
+    if (st.timer) { clearInterval(st.timer); clearTimeout(st.timer); }
+    totalStars++;
+    earnedThisSet++;
+    saveStars();
+    soundCorrect();
+    setFeedback(`${pick(PRAISES)} ピッタリ！スターを ゲット！`, 'good');
+    st.timer = setTimeout(() => {
+      if (timingState !== st) return;
+      st.round++;
+      if (st.round >= QUESTIONS_PER_SET) {
+        timingState = null;
+        finishCustomSet(
+          earnedThisSet === QUESTIONS_PER_SET
+            ? 'ぜんぶ ピッタリ！かんぺきだね！🏆'
+            : `${QUESTIONS_PER_SET}もん おわったよ！`
+        );
+      } else {
+        renderTimingRound();
+        setFeedback('つぎの お題だよ。はりを よく 見てね！', '');
+      }
+    }, 1400);
+  } else {
+    soundTry();
+    // はずれても同じ問題で再挑戦。はりは少しゆっくりにして当てやすくする。
+    st.speed = Math.min(st.speed * 1.25, 320);
+    if (st.timer) clearInterval(st.timer);
+    st.timer = setInterval(() => {
+      if (!timingState || timingState !== st) return;
+      st.step++;
+      drawTiming();
+    }, st.speed);
+    setFeedback(
+      pos < st.current.target
+        ? `おしい！いま ${pos}。もっと おおきい かずで とめてみよう💪`
+        : `おしい！いま ${pos}。もっと ちいさい かずで とめてみよう💪`,
+      'try'
+    );
   }
 }
 

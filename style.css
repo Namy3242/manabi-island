@@ -331,6 +331,49 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
 .choices.balance-chips { grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); }
 .choice-btn.weight-chip.placed { background: #fff3b0; border-color: #ff9f1c; opacity: 0.8; }
 
+/* タイミングストップ */
+.choices.timing-mode { display: block; text-align: center; }
+.timing-current {
+  display: block;
+  font-size: 4rem;
+  font-weight: bold;
+  line-height: 1.1;
+  color: #e8590c;
+}
+.timing-gauge {
+  position: relative;
+  max-width: 360px;
+  height: 44px;
+  margin: 10px auto 0;
+  background: linear-gradient(180deg, #d8f4ff, #f2fcff);
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 2px #bde0fe;
+}
+.timing-marker {
+  position: absolute;
+  top: -6px;
+  transform: translateX(-50%);
+  font-size: 1.6rem;
+  color: #e8590c;
+  transition: left 0.09s linear;
+}
+.timing-ticks { position: absolute; left: 0; right: 0; bottom: 2px; height: 18px; }
+.timing-tick {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: 0.8rem;
+  font-weight: bold;
+  color: #495057;
+}
+.timing-stop-btn {
+  font-size: 1.8rem;
+  min-height: 72px;
+  width: min(320px, 90%);
+  background: #ffd93d;
+  border-color: #ff9f1c;
+}
+.timing-stop-btn:active { transform: scale(0.96); }
+
 /* 結果画面 */
 .result-title { text-align: center; font-size: 2rem; margin-top: 40px; }
 .result-text { text-align: center; font-size: 1.4rem; font-weight: bold; }
