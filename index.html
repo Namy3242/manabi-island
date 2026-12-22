@@ -7,6 +7,13 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<canvas id="fx-canvas" aria-hidden="true"></canvas>
+<div id="combo-badge" class="combo-badge hidden" aria-live="polite"></div>
+<div id="cheer" class="cheer hidden" aria-hidden="true">
+  <div id="cheer-bubble" class="cheer-bubble"></div>
+  <div id="cheer-mascot" class="cheer-mascot">🦜</div>
+</div>
+<div id="reward-toast" class="reward-toast hidden" aria-live="polite"></div>
 <header class="topbar">
   <span class="topbar-title">🏝️ まなびアイランド</span>
   <span class="topbar-right">
@@ -20,6 +27,14 @@
   <section id="screen-top" class="screen">
     <h1 class="app-title">🏝️ まなびアイランド</h1>
     <p class="subtitle">あそびながら まなぼう！</p>
+
+    <div class="island-box" aria-label="スターで育つ島">
+      <div id="island-scene" class="island-scene"></div>
+      <p id="island-title" class="island-title"></p>
+      <div class="island-progress"><div id="island-progress-bar" class="island-progress-bar"></div></div>
+      <p id="island-next" class="island-next"></p>
+      <div id="badge-row" class="badge-row" aria-label="バッジコレクション"></div>
+    </div>
 
     <h2 class="section-label">コースを えらんでね</h2>
     <div class="course-row">
@@ -89,9 +104,42 @@
         <span class="game-name">タイミングストップ</span>
         <span class="game-desc">うごく はりを みて<br>タイミングよく とめよう</span>
       </button>
+      <button class="game-card" data-game="shiritori">
+        <span class="game-emoji">🔗</span>
+        <span class="game-name">しりとりリレー</span>
+        <span class="game-desc">ことばを つないで<br>ことばの バトンを わたそう</span>
+      </button>
+      <button class="game-card" data-game="ondoku">
+        <span class="game-emoji">📖</span>
+        <span class="game-name">おんどくものがたり</span>
+        <span class="game-desc">こえに だして よんで<br>おはなしの クイズに こたえよう</span>
+      </button>
+      <button class="game-card" data-game="utsushi">
+        <span class="game-emoji">✏️</span>
+        <span class="game-name">うつしがきノート</span>
+        <span class="game-desc">おてほんを 見ながら<br>文字タイルで 文を うつそう</span>
+      </button>
+      <button class="game-card" data-game="kotoba">
+        <span class="game-emoji">🧺</span>
+        <span class="game-name">ことばあつめ</span>
+        <span class="game-desc">えや いみから<br>ことばを あつめよう</span>
+      </button>
     </div>
 
+    <button id="zukan-btn" class="zukan-btn">📚 ことばずかん<br><small id="zukan-count">あつめた ことば 0こ</small></button>
+
     <p class="top-stars">あつめたスター ⭐ <span id="total-stars-top">0</span> こ</p>
+  </section>
+
+  <!-- ことばずかん画面 -->
+  <section id="screen-zukan" class="screen hidden">
+    <div class="game-head">
+      <button id="zukan-back-btn" class="small-btn">← もどる</button>
+      <span class="progress">📚 ことばずかん</span>
+      <span class="star-count">⭐ <span id="zukan-stars">0</span></span>
+    </div>
+    <p id="zukan-summary" class="zukan-summary"></p>
+    <div id="zukan-grid" class="zukan-grid"></div>
   </section>
 
   <!-- ゲーム画面 -->
@@ -108,9 +156,12 @@
 
   <!-- 結果画面 -->
   <section id="screen-result" class="screen hidden">
+    <div id="result-trophy" class="result-trophy">🏆</div>
     <h2 class="result-title">🎉 おつかれさま！</h2>
+    <p id="result-rank" class="result-rank"></p>
     <p id="result-text" class="result-text"></p>
     <p id="result-stars" class="result-stars"></p>
+    <p id="result-unlock" class="result-unlock"></p>
     <div class="result-btns">
       <button id="retry-btn" class="big-btn">🔁 もういちど</button>
       <button id="home-btn" class="big-btn sub">🏠 トップへ</button>

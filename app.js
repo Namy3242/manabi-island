@@ -37,11 +37,324 @@ let course = localStorage.getItem('manabi-course') || 'kids'; // 'kids' | 'elem'
 let totalStars = parseInt(localStorage.getItem('manabi-stars') || '0', 10);
 let muted = localStorage.getItem('manabi-muted') === '1';
 
+let prevStars = totalStars;
 function saveStars() {
   localStorage.setItem('manabi-stars', String(totalStars));
   $('#total-stars').textContent = totalStars;
   $('#total-stars-top').textContent = totalStars;
   $('#game-stars').textContent = totalStars;
+  if (totalStars > prevStars) {
+    const gained = totalStars - prevStars;
+    pulseStarCounters();
+    flyStarsToCounter(gained);
+    checkIslandUnlocks(prevStars, totalStars);
+  }
+  prevStars = totalStars;
+  renderIsland();
+}
+
+/* ============ 演出・リワード基盤（全ゲーム共通） ============ */
+// 正解・不正解・クリア・スター獲得・図鑑登録の共通フックから呼ばれる。
+// 外部ライブラリ・画像なし。Canvasパーティクル＋CSSアニメーションのみ。
+const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let comboCount = 0;
+let cheerTimer = null;
+let toastTimer = null;
+let comboTimer = null;
+
+const CHEERS = ['やったーーー！！🎉', 'すっごーい！！✨', 'かんぺき！！🌟', '天才か！？🎊', 'その調子ーー！！🚀', 'ピッカピカだね！！💎'];
+const ENCOURAGES = ['おしい！あと少し！💪', 'だいじょうぶ、ヒントを見てみよう👀', 'いいところまで来てるよ！🌈', 'ゆっくりで大丈夫だよ🐢', 'もう一回いってみよう！🔥'];
+
+/* --- Canvasパーティクル（紙吹雪・キラキラ・絵文字） --- */
+const fxCanvas = document.getElementById('fx-canvas');
+const fxCtx = fxCanvas ? fxCanvas.getContext('2d') : null;
+let fxParticles = [];
+let fxRaf = null;
+function sizeFxCanvas() {
+  if (!fxCanvas) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  fxCanvas.width = window.innerWidth * dpr;
+  fxCanvas.height = window.innerHeight * dpr;
+  if (fxCtx) fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+if (fxCanvas) { sizeFxCanvas(); window.addEventListener('resize', sizeFxCanvas); }
+const FX_COLORS = ['#ffd93d', '#ff9f1c', '#ff6b9d', '#51cf66', '#4dabf7', '#b197fc', '#63e6be'];
+const FX_EMOJIS = ['⭐', '✨', '🎉', '💖', '🌟', '🎊'];
+function spawnParticles(x, y, count, opts) {
+  if (!fxCtx || reducedMotion) return;
+  const o = opts || {};
+  const n = Math.min(count, 160);
+  for (let i = 0; i < n; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = (o.speed || 7) * (0.35 + Math.random());
+    fxParticles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - (o.up || 4),
+      g: o.gravity != null ? o.gravity : 0.22,
+      life: 1,
+      decay: 0.008 + Math.random() * 0.012,
+      size: 5 + Math.random() * 8,
+      rot: Math.random() * Math.PI * 2,
+      vr: (Math.random() - 0.5) * 0.35,
+      color: pick(FX_COLORS),
+      emoji: Math.random() < 0.16 ? pick(FX_EMOJIS) : null,
+      rect: Math.random() < 0.6,
+    });
+  }
+  if (fxParticles.length > 420) fxParticles = fxParticles.slice(-420);
+  if (!fxRaf) fxRaf = requestAnimationFrame(tickFx);
+}
+function tickFx() {
+  fxRaf = null;
+  if (!fxCtx) return;
+  fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  fxParticles = fxParticles.filter((p) => p.life > 0 && p.y < window.innerHeight + 60);
+  for (const p of fxParticles) {
+    p.x += p.vx; p.y += p.vy; p.vy += p.g; p.vx *= 0.985;
+    p.rot += p.vr; p.life -= p.decay;
+    fxCtx.save();
+    fxCtx.globalAlpha = Math.max(p.life, 0);
+    fxCtx.translate(p.x, p.y);
+    fxCtx.rotate(p.rot);
+    if (p.emoji) {
+      fxCtx.font = `${p.size * 2.4}px serif`;
+      fxCtx.textAlign = 'center'; fxCtx.textBaseline = 'middle';
+      fxCtx.fillText(p.emoji, 0, 0);
+    } else if (p.rect) {
+      fxCtx.fillStyle = p.color;
+      fxCtx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+    } else {
+      fxCtx.fillStyle = p.color;
+      fxCtx.beginPath(); fxCtx.arc(0, 0, p.size / 2.4, 0, Math.PI * 2); fxCtx.fill();
+    }
+    fxCtx.restore();
+  }
+  if (fxParticles.length) fxRaf = requestAnimationFrame(tickFx);
+  else fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+}
+function burstAt(el, count, opts) {
+  let x = window.innerWidth / 2, y = window.innerHeight * 0.42;
+  if (el && el.getBoundingClientRect) {
+    const r = el.getBoundingClientRect();
+    if (r.width || r.height) { x = r.left + r.width / 2; y = r.top + r.height / 2; }
+  }
+  spawnParticles(x, y, count, opts);
+}
+function confettiRain(count) {
+  if (reducedMotion) return;
+  const waves = 3;
+  for (let w = 0; w < waves; w++) {
+    setTimeout(() => {
+      for (let i = 0; i < Math.ceil(count / waves); i++) {
+        spawnParticles(Math.random() * window.innerWidth, -20 - Math.random() * 80, 1,
+          { speed: 1.6, up: -1, gravity: 0.09 });
+      }
+    }, w * 260);
+  }
+}
+
+/* --- キャラクター（島の住人🦜）のリアクション --- */
+function showCheer(text, mood) {
+  const box = document.getElementById('cheer');
+  const bubble = document.getElementById('cheer-bubble');
+  const mascot = document.getElementById('cheer-mascot');
+  if (!box || !bubble || !mascot) return;
+  bubble.textContent = text;
+  mascot.textContent = mood === 'try' ? '🦉' : pick(['🦜', '🐢', '🦀', '🐬', '🦩']);
+  box.classList.remove('hidden');
+  box.classList.remove('cheer-pop', 'cheer-wiggle');
+  void box.offsetWidth; // アニメーション再起動
+  box.classList.add(mood === 'try' ? 'cheer-wiggle' : 'cheer-pop');
+  clearTimeout(cheerTimer);
+  cheerTimer = setTimeout(() => box.classList.add('hidden'), mood === 'try' ? 1600 : 1500);
+}
+function showCombo() {
+  const badge = document.getElementById('combo-badge');
+  if (!badge) return;
+  if (comboCount < 2) { badge.classList.add('hidden'); return; }
+  const tier = comboCount >= 10 ? '👑 レジェンド' : comboCount >= 8 ? '🌈 ミラクル'
+    : comboCount >= 5 ? '🚀 スーパー' : comboCount >= 3 ? '🔥 すごい' : '✨ いいぞ';
+  badge.textContent = `${tier} ${comboCount}れんぞく！`;
+  badge.className = 'combo-badge' + (comboCount >= 5 ? ' combo-hot' : '');
+  void badge.offsetWidth;
+  badge.classList.add('combo-pop');
+  clearTimeout(comboTimer);
+  comboTimer = setTimeout(() => badge.classList.add('hidden'), 1800);
+}
+function popScreen() {
+  if (reducedMotion) return;
+  const el = document.getElementById('screen-game');
+  if (!el || el.classList.contains('hidden')) return;
+  el.classList.remove('celebrate-pop');
+  void el.offsetWidth;
+  el.classList.add('celebrate-pop');
+  setTimeout(() => el.classList.remove('celebrate-pop'), 650);
+}
+
+/* --- スター獲得演出：星が飛んでカウンターに吸い込まれる --- */
+function pulseStarCounters() {
+  document.querySelectorAll('.star-count').forEach((el) => {
+    el.classList.remove('star-pulse');
+    void el.offsetWidth;
+    el.classList.add('star-pulse');
+  });
+}
+function flyStarsToCounter(gained) {
+  if (reducedMotion || !document.body.animate) return;
+  const target = document.getElementById('total-stars');
+  const from = document.getElementById('feedback');
+  if (!target) return;
+  const tr = target.getBoundingClientRect();
+  let sx = window.innerWidth / 2, sy = window.innerHeight * 0.55;
+  if (from) { const fr = from.getBoundingClientRect(); if (fr.width) { sx = fr.left + fr.width / 2; sy = fr.top; } }
+  const n = Math.min(gained, 5);
+  for (let i = 0; i < n; i++) {
+    const star = document.createElement('div');
+    star.className = 'flying-star';
+    star.textContent = '⭐';
+    star.style.left = `${sx + (Math.random() - 0.5) * 90}px`;
+    star.style.top = `${sy + (Math.random() - 0.5) * 30}px`;
+    document.body.appendChild(star);
+    const dx = tr.left + tr.width / 2 - sx;
+    const dy = tr.top + tr.height / 2 - sy;
+    const anim = star.animate([
+      { transform: 'translate(-50%,-50%) scale(0.4) rotate(0deg)', opacity: 0 },
+      { transform: `translate(calc(-50% + ${dx * 0.35}px), calc(-50% + ${dy * 0.35 - 90}px)) scale(1.9) rotate(200deg)`, opacity: 1, offset: 0.45 },
+      { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.55) rotate(540deg)`, opacity: 1 },
+    ], { duration: 850, delay: i * 110, easing: 'cubic-bezier(.3,.7,.4,1)', fill: 'forwards' });
+    anim.onfinish = () => { star.remove(); pulseStarCounters(); };
+    setTimeout(() => star.remove(), 1600 + i * 110);
+  }
+}
+
+/* --- リワードトースト（解放・新規ことば） --- */
+function showRewardToast(html, ms) {
+  const toast = document.getElementById('reward-toast');
+  if (!toast) return;
+  toast.innerHTML = html;
+  toast.classList.remove('hidden', 'toast-in');
+  void toast.offsetWidth;
+  toast.classList.add('toast-in');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add('hidden'), ms || 2800);
+}
+
+/* --- 島の成長・バッジ・称号（累計スターで解放） --- */
+const ISLAND_UNLOCKS = [
+  { stars: 0,   emoji: '🌴', name: 'やしの木', title: 'しまの たんけんか' },
+  { stars: 10,  emoji: '🌸', name: 'さくらの木', title: 'はなさく たんけんか' },
+  { stars: 25,  emoji: '🐢', name: 'ウミガメさん', title: 'うみの ともだち' },
+  { stars: 50,  emoji: '🏠', name: 'しまのおうち', title: 'しまの じゅうにん' },
+  { stars: 75,  emoji: '🌈', name: 'にじ', title: 'にじを かける人' },
+  { stars: 100, emoji: '⛵', name: 'ヨット', title: 'うみの ぼうけんか' },
+  { stars: 150, emoji: '🦜', name: 'オウムのなかま', title: 'ことばの つかい手' },
+  { stars: 200, emoji: '🎡', name: 'かんらんしゃ', title: 'しまの にんきもの' },
+  { stars: 300, emoji: '🏰', name: 'おしろ', title: 'しまの おうじ・おひめさま' },
+  { stars: 500, emoji: '👑', name: 'おうかん', title: 'まなびアイランドの 王さま・女王さま' },
+];
+const ISLAND_SEEN_KEY = 'manabi-island-unlocks';
+function unlockedItems(stars) { return ISLAND_UNLOCKS.filter((u) => stars >= u.stars); }
+function currentTitle(stars) {
+  const got = unlockedItems(stars);
+  return got.length ? got[got.length - 1].title : ISLAND_UNLOCKS[0].title;
+}
+function nextUnlock(stars) { return ISLAND_UNLOCKS.find((u) => stars < u.stars) || null; }
+function loadSeenUnlocks() {
+  try {
+    const raw = localStorage.getItem(ISLAND_SEEN_KEY);
+    if (raw == null) {
+      // 既存ユーザー: 今すでに解放済みの分は静かに既読にして、島に反映だけする
+      const seen = unlockedItems(totalStars).map((u) => u.stars);
+      localStorage.setItem(ISLAND_SEEN_KEY, JSON.stringify(seen));
+      return seen;
+    }
+    const data = JSON.parse(raw);
+    return Array.isArray(data) ? data : [];
+  } catch (e) { return []; }
+}
+function checkIslandUnlocks(before, after) {
+  const seen = loadSeenUnlocks();
+  const fresh = ISLAND_UNLOCKS.filter((u) => u.stars > before && u.stars <= after && !seen.includes(u.stars));
+  if (!fresh.length) return;
+  try {
+    localStorage.setItem(ISLAND_SEEN_KEY, JSON.stringify(seen.concat(fresh.map((u) => u.stars))));
+  } catch (e) { /* 保存できなくても演出は出す */ }
+  const u = fresh[fresh.length - 1];
+  setTimeout(() => {
+    showRewardToast(`🎊 しまが そだったよ！<br><span class="toast-big">${u.emoji}</span><br>「${u.name}」が あらわれた！<br><small>しょうごう：${u.title}</small>`, 3600);
+    confettiRain(90);
+    burstAt(null, 70, { speed: 9 });
+    soundUnlock();
+    showCheer('しまが そだったーー！！🎊', 'good');
+  }, 650);
+}
+function renderIsland() {
+  const scene = document.getElementById('island-scene');
+  if (!scene) return;
+  const got = unlockedItems(totalStars);
+  const next = nextUnlock(totalStars);
+  scene.innerHTML =
+    '<span class="island-sun">☀️</span>' +
+    (totalStars >= 75 ? '<span class="island-rainbow">🌈</span>' : '') +
+    '<span class="island-land">🏝️</span>' +
+    got.filter((u) => u.stars !== 75).map((u, i) =>
+      `<span class="island-item" style="animation-delay:${(i % 5) * 0.35}s" title="${u.name}">${u.emoji}</span>`).join('') +
+    '<span class="island-sea">🌊🌊🌊</span>';
+  const titleEl = document.getElementById('island-title');
+  if (titleEl) titleEl.textContent = `🏅 しょうごう：${currentTitle(totalStars)}`;
+  const bar = document.getElementById('island-progress-bar');
+  const nextEl = document.getElementById('island-next');
+  if (next) {
+    const prevAt = got.length ? got[got.length - 1].stars : 0;
+    const pct = Math.min(100, Math.round(((totalStars - prevAt) / (next.stars - prevAt)) * 100));
+    if (bar) bar.style.width = `${pct}%`;
+    if (nextEl) nextEl.textContent = `つぎは ⭐${next.stars}こで ${next.emoji}「${next.name}」！ あと ${next.stars - totalStars}こ`;
+  } else {
+    if (bar) bar.style.width = '100%';
+    if (nextEl) nextEl.textContent = '🎉 しまは かんせい！ ぜんぶ あつめたね！';
+  }
+  const badges = document.getElementById('badge-row');
+  if (badges) {
+    badges.innerHTML = ISLAND_UNLOCKS.map((u) => totalStars >= u.stars
+      ? `<span class="badge got" title="⭐${u.stars} ${u.name}">${u.emoji}</span>`
+      : `<span class="badge locked" title="⭐${u.stars}で解放">🔒<small>${u.stars}</small></span>`).join('');
+  }
+}
+
+/* --- 共通フック本体 --- */
+function celebrateCorrect() {
+  comboCount++;
+  const fb = document.getElementById('feedback');
+  const correctBtn = document.querySelector('.choice-btn.correct, .target-bubble.hit, .memory-card.matched');
+  burstAt(correctBtn || fb, Math.min(38 + comboCount * 9, 110), { speed: 8 });
+  if (comboCount >= 3) confettiRain(Math.min(24 + comboCount * 6, 70));
+  showCheer(comboCount >= 5 ? `${comboCount}れんぞく！とまらない！！🔥` : pick(CHEERS), 'good');
+  showCombo();
+  popScreen();
+}
+function encourageTry() {
+  comboCount = 0;
+  showCombo();
+  showCheer(pick(ENCOURAGES), 'try');
+  // ヒント表示（この直後に各ゲームが文面を入れる）へ光るクラスを付ける
+  setTimeout(() => {
+    const fb = document.getElementById('feedback');
+    if (fb && fb.classList.contains('try')) fb.classList.add('hint-glow');
+  }, 0);
+}
+function celebrateFinish() {
+  confettiRain(150);
+  burstAt(null, 90, { speed: 10 });
+  setTimeout(() => burstAt(null, 70, { speed: 9 }), 420);
+  showCheer('クリアーーー！！🎊🏆', 'good');
+  comboCount = 0;
+  showCombo();
+}
+function celebrateNewWord(word, emoji) {
+  showRewardToast(`📚 あたらしい ことば ゲット！<br><span class="toast-big">${emoji || '🔤'}</span><br>「${word}」を ことばずかんに とうろく！`, 2600);
+  burstAt(document.getElementById('feedback'), 46, { speed: 7 });
+  soundNewWord();
 }
 
 /* ============ 効果音（Web Audio API） ============ */
@@ -63,13 +376,43 @@ function tone(freq, start, dur, type = 'sine', vol = 0.15) {
     osc.stop(t0 + dur);
   } catch (e) { /* 音が出なくても遊べるようにする */ }
 }
-const soundCorrect = () => { tone(523, 0, 0.15); tone(659, 0.12, 0.15); tone(784, 0.24, 0.3); };
-const soundTry = () => { tone(330, 0, 0.2, 'sine', 0.08); tone(262, 0.18, 0.3, 'sine', 0.08); };
-const soundFinish = () => { tone(523, 0, 0.15); tone(659, 0.12, 0.15); tone(784, 0.24, 0.15); tone(1047, 0.36, 0.4); };
+function soundCorrect() {
+  // 上昇アルペジオ＋キラキラ。コンボが伸びるほど音が増えて高くなる
+  const base = [523, 659, 784, 1047];
+  base.forEach((f, i) => tone(f, i * 0.09, 0.22, 'triangle', 0.16));
+  tone(1568, 0.3, 0.25, 'sine', 0.08);
+  tone(2093, 0.4, 0.3, 'sine', 0.06);
+  if (comboCount >= 2) tone(1319, 0.36, 0.25, 'triangle', 0.12);
+  if (comboCount >= 4) { tone(1568, 0.45, 0.3, 'triangle', 0.12); tone(2637, 0.55, 0.35, 'sine', 0.05); }
+  celebrateCorrect();
+}
+function soundTry() {
+  // 責めない、温かく励ます音（下がり切らず、次へつながる）
+  tone(392, 0, 0.18, 'sine', 0.09);
+  tone(494, 0.16, 0.22, 'sine', 0.09);
+  encourageTry();
+}
+function soundFinish() {
+  // ファンファーレ：和音＋上昇＋最後に大きく
+  [523, 659, 784].forEach((f) => tone(f, 0, 0.35, 'triangle', 0.14));
+  [587, 740, 880].forEach((f) => tone(f, 0.28, 0.35, 'triangle', 0.14));
+  [659, 784, 1047, 1319].forEach((f) => tone(f, 0.56, 0.7, 'triangle', 0.16));
+  tone(2093, 0.7, 0.6, 'sine', 0.07);
+  tone(2637, 0.9, 0.7, 'sine', 0.05);
+  celebrateFinish();
+}
+function soundUnlock() {
+  [784, 988, 1175, 1568].forEach((f, i) => tone(f, i * 0.12, 0.35, 'triangle', 0.15));
+  tone(2349, 0.55, 0.5, 'sine', 0.06);
+}
+function soundNewWord() {
+  tone(1047, 0, 0.18, 'sine', 0.1);
+  tone(1568, 0.12, 0.28, 'sine', 0.09);
+}
 
 /* ============ 画面遷移 ============ */
 function showScreen(id) {
-  ['screen-top', 'screen-game', 'screen-result'].forEach((s) => {
+  ['screen-top', 'screen-game', 'screen-result', 'screen-zukan'].forEach((s) => {
     document.getElementById(s).classList.toggle('hidden', s !== id);
   });
 }
@@ -673,6 +1016,8 @@ const PRAISES = ['せいかい！すごい！🎉', 'やったね！せいかい
 
 function startGame(game) {
   runCustomCleanup();
+  comboCount = 0;
+  showCombo();
   currentGame = game;
   qIndex = 0;
   earnedThisSet = 0;
@@ -683,6 +1028,10 @@ function startGame(game) {
   if (game === 'fishing') { startFishing(); return; }
   if (game === 'balance') { startBalance(); return; }
   if (game === 'timing') { startTiming(); return; }
+  if (game === 'shiritori') { startShiritori(); return; }
+  if (game === 'ondoku') { startOndoku(); return; }
+  if (game === 'utsushi') { startUtsushi(); return; }
+  if (game === 'kotoba') { startKotoba(); return; }
   questions = Array.from({ length: QUESTIONS_PER_SET }, () => GENERATORS[game]());
   renderQuestion();
 }
@@ -735,26 +1084,60 @@ function answer(btn, choice) {
   }
 }
 
-function finishSet() {
+function resultRankText() {
+  if (earnedThisSet >= 10) return '👑 かんぺき チャンピオン！';
+  if (earnedThisSet >= 8) return '🏆 すごい！スターコレクター！';
+  if (earnedThisSet >= 5) return '🌟 いいぞ！しまの たんけんか！';
+  if (earnedThisSet >= 1) return '🌈 よく がんばったね！';
+  return '🐢 あきらめないのが いちばん！';
+}
+let resultCountTimer = null;
+function renderResult(mainText, extraText) {
   soundFinish();
-  $('#result-text').textContent =
+  const trophy = $('#result-trophy');
+  if (trophy) trophy.textContent = earnedThisSet >= 10 ? '👑' : earnedThisSet >= 5 ? '🏆' : '🎖️';
+  const rank = $('#result-rank');
+  if (rank) rank.textContent = `${resultRankText()}　🏅 ${currentTitle(totalStars)}`;
+  $('#result-text').textContent = mainText;
+  const next = nextUnlock(totalStars);
+  const unlockEl = $('#result-unlock');
+  if (unlockEl) {
+    unlockEl.textContent = next
+      ? `🏝️ つぎは ⭐${next.stars}こで ${next.emoji}「${next.name}」が あらわれるよ！（あと ${next.stars - totalStars}こ）`
+      : '🏝️ しまは かんせい！ぜんぶ あつめたね！';
+  }
+  showScreen('screen-result');
+  // 獲得スターのカウントアップ＋星が1つずつ増える
+  const starsEl = $('#result-stars');
+  const target = Math.max(earnedThisSet, 0);
+  clearInterval(resultCountTimer);
+  let shown = 0;
+  const paint = () => {
+    starsEl.textContent = '⭐'.repeat(shown) +
+      `\nスター ${shown}こ ゲット！（ぜんぶで ${totalStars}こ）` +
+      (extraText ? `\n${extraText}` : '');
+  };
+  paint();
+  if (target === 0 || reducedMotion) { shown = target; paint(); return; }
+  resultCountTimer = setInterval(() => {
+    shown++;
+    paint();
+    tone(900 + shown * 90, 0, 0.12, 'sine', 0.07);
+    burstAt(starsEl, 10, { speed: 5 });
+    if (shown >= target) clearInterval(resultCountTimer);
+  }, 220);
+}
+function finishSet() {
+  renderResult(
     earnedThisSet === QUESTIONS_PER_SET
       ? 'ぜんぶ せいかい！かんぺきだね！🏆'
-      : `${QUESTIONS_PER_SET}もん おわったよ！`;
-  $('#result-stars').textContent =
-    '⭐'.repeat(Math.max(earnedThisSet, 0)) + `\nスター ${earnedThisSet}こ ゲット！（ぜんぶで ${totalStars}こ）`;
-  showScreen('screen-result');
+      : `${QUESTIONS_PER_SET}もん おわったよ！`);
 }
 
 // カスタム進行ゲーム用の結果表示（既存の結果画面をそのまま使う）
 function finishCustomSet(mainText, extraText) {
   runCustomCleanup();
-  soundFinish();
-  $('#result-text').textContent = mainText;
-  $('#result-stars').textContent =
-    '⭐'.repeat(Math.max(earnedThisSet, 0)) + `\nスター ${earnedThisSet}こ ゲット！（ぜんぶで ${totalStars}こ）` +
-    (extraText ? `\n${extraText}` : '');
-  showScreen('screen-result');
+  renderResult(mainText, extraText);
 }
 
 function setFeedback(text, kind) {
@@ -1659,6 +2042,1294 @@ function stopTiming() {
   }
 }
 
+
+/* ============ 国語系ゲーム共通（読み上げ） ============ */
+// 動画の要点「語彙は音声で覚える」に対応。使えない環境・ミュート時は黙って何もしない。
+// ブラウザ標準の speechSynthesis（Web Speech API）。外部API・費用なし。
+// 日本語音声を優先し、速度は子ども向けにやや遅め。取得できない環境では静かに無効化する。
+// iOS Safari の制約に合わせ、発話は必ずボタン押下を起点にする（自動再生しない）。
+// ミュートは既存の効果音ミュートと連動（右上ボタンで効果音も読み上げも止まる）。
+let japaneseVoice = null;
+function refreshJapaneseVoice() {
+  try {
+    if (!('speechSynthesis' in window)) return;
+    const voices = window.speechSynthesis.getVoices() || [];
+    japaneseVoice =
+      voices.find((v) => v.lang && v.lang.toLowerCase().replace('_', '-') === 'ja-jp') ||
+      voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('ja')) ||
+      null;
+  } catch (e) { japaneseVoice = null; }
+}
+try {
+  if ('speechSynthesis' in window) {
+    refreshJapaneseVoice();
+    // 音声リストは遅れて届くことがある（特に初回）ので、変化したら取り直す
+    window.speechSynthesis.addEventListener('voiceschanged', refreshJapaneseVoice);
+  }
+} catch (e) { /* 読み上げなしでも遊べる */ }
+
+function speakJapanese(text) {
+  if (muted) return;
+  try {
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return;
+    if (!japaneseVoice) refreshJapaneseVoice();
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ja-JP';
+    if (japaneseVoice) u.voice = japaneseVoice;
+    u.rate = 0.9;
+    u.pitch = 1.05;
+    window.speechSynthesis.speak(u);
+  } catch (e) { /* 読み上げできなくても遊べるようにする */ }
+}
+function stopSpeaking() {
+  try {
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  } catch (e) { /* 何もしない */ }
+}
+
+/* 見取り図の段階表示（子ども向けの言い換え）
+   ようちえん = 会話と読み聞かせでたくさんのことばに触れる「水をためる」段階
+   しょうがくせい = 読み聞かせを続けながら流暢に読む力を育てる段階 */
+function kokugoStageLabel(game) {
+  if (course === 'kids') {
+    if (game === 'ondoku') return '💧 みずを ためる じかん：おはなしを きいて ことばに ふれよう';
+    if (game === 'utsushi') return '💧 みずを ためる じかん：ことばの かたちに ふれよう';
+    if (game === 'kotoba') return '💧 みずを ためる じかん：ことばを たくさん あつめよう';
+    return '💧 みずを ためる じかん：ことばに たくさん ふれよう';
+  }
+  if (game === 'ondoku') return '🏊 すらすら よむ れんしゅう：こえに だして よんでみよう';
+  if (game === 'utsushi') return '🏊 すらすら よむ ちからを そだてる：文を うつして みよう';
+  if (game === 'kotoba') return '🏊 ことばを ふやす れんしゅう：しっている ことばを ふやそう';
+  return '🏊 ことばを ふやす れんしゅう：つながりを かんがえて えらぼう';
+}
+
+/* ============ しりとりリレー（語彙） ============ */
+// 動画の要点: しりとりの強さと語彙力／言葉を音声で覚える／「ん」で終わると負け、をヒントで学ぶ。
+// 言葉は [ひらがな, 絵文字]。絵と音（読み上げ）で言葉を覚える形にする。
+const SHIRITORI_KIDS = [
+  ['あいす', '🍦'], ['あめ', '🍬'], ['あひる', '🦆'], ['あんぱん', '🍞'],
+  ['いぬ', '🐶'], ['いちご', '🍓'], ['いす', '🪑'],
+  ['うさぎ', '🐰'], ['うま', '🐴'], ['うみ', '🌊'],
+  ['えんぴつ', '✏️'], ['えび', '🦐'],
+  ['おにぎり', '🍙'], ['おちゃ', '🍵'],
+  ['かめ', '🐢'], ['かさ', '🌂'], ['かえる', '🐸'], ['かばん', '👜'],
+  ['きのこ', '🍄'], ['きつね', '🦊'], ['きりん', '🦒'],
+  ['くるま', '🚗'], ['くま', '🐻'], ['くつ', '👟'], ['くじら', '🐳'],
+  ['けむし', '🐛'],
+  ['こあら', '🐨'], ['こおり', '🧊'],
+  ['さかな', '🐟'], ['さくら', '🌸'], ['さる', '🐵'],
+  ['しか', '🦌'], ['しまうま', '🦓'], ['しんぶん', '📰'],
+  ['すいか', '🍉'], ['すし', '🍣'],
+  ['せんせい', '🧑‍🏫'],
+  ['そら', '☀️'], ['そり', '🛷'],
+  ['たまご', '🥚'], ['たこ', '🐙'],
+  ['ちょう', '🦋'], ['ちーず', '🧀'],
+  ['つき', '🌙'], ['つみき', '🧱'],
+  ['てぶくろ', '🧤'], ['てんとうむし', '🐞'],
+  ['とり', '🐦'], ['とまと', '🍅'], ['とけい', '🕐'],
+  ['なす', '🍆'], ['なっとう', '🫘'],
+  ['にんじん', '🥕'], ['にわとり', '🐔'],
+  ['ぬいぐるみ', '🧸'],
+  ['ねこ', '🐱'], ['ねずみ', '🐭'],
+  ['のこぎり', '🪚'],
+  ['はな', '🌸'], ['はち', '🐝'], ['はさみ', '✂️'],
+  ['ひこうき', '✈️'], ['ひよこ', '🐤'], ['ひつじ', '🐑'],
+  ['ふね', '🚢'], ['ふくろう', '🦉'], ['ふうせん', '🎈'],
+  ['へび', '🐍'],
+  ['ほし', '⭐'], ['ほん', '📕'],
+  ['まくら', '🛏️'], ['まめ', '🫘'],
+  ['みかん', '🍊'], ['みつばち', '🐝'], ['みず', '💧'],
+  ['むし', '🐛'],
+  ['めがね', '👓'], ['めろん', '🍈'],
+  ['もも', '🍑'], ['もち', '🍡'],
+  ['やま', '⛰️'], ['やさい', '🥦'],
+  ['ゆき', '❄️'],
+  ['よる', '🌙'], ['よっと', '⛵'],
+  ['らくだ', '🐫'], ['らっぱ', '🎺'], ['らんどせる', '🎒'],
+  ['りんご', '🍎'], ['りす', '🐿️'], ['りぼん', '🎀'],
+  ['るーれっと', '🎡'],
+  ['れもん', '🍋'], ['れんが', '🧱'],
+  ['ろうそく', '🕯️'],
+  ['わに', '🐊'], ['わたあめ', '🍭'],
+  ['がっこう', '🏫'],
+  ['ぎゅうにゅう', '🥛'],
+  ['ぐらす', '🥛'],
+  ['げーむ', '🎮'],
+  ['ごりら', '🦍'], ['ごはん', '🍚'],
+  ['ざりがに', '🦞'],
+  ['じてんしゃ', '🚲'],
+  ['ずぼん', '👖'],
+  ['ぜりー', '🍮'],
+  ['ぞう', '🐘'],
+  ['だるま', '🎎'], ['だんご', '🍡'],
+  ['でんしゃ', '🚃'], ['でんわ', '📞'],
+  ['どーなつ', '🍩'], ['どんぐり', '🌰'],
+  ['ばなな', '🍌'], ['ばす', '🚌'],
+  ['びーだま', '🔮'], ['びすけっと', '🍪'],
+  ['ぶどう', '🍇'], ['ぶた', '🐷'],
+  ['べっど', '🛏️'], ['べんとう', '🍱'],
+  ['ぼうし', '🧢'], ['ぼーる', '⚽'],
+  ['ぱんだ', '🐼'], ['ぱん', '🍞'],
+  ['ぴあの', '🎹'], ['ぴーまん', '🫑'],
+  ['ぷりん', '🍮'], ['ぷーる', '🏊'],
+  ['ぺんぎん', '🐧'], ['ぺん', '✒️'],
+  ['ぽてと', '🥔'], ['ぽすと', '📮'],
+];
+
+// しょうがくせいは自然・宇宙・スポーツなど「好きな分野」の言葉も増やして語彙を広げる
+const SHIRITORI_ELEM_EXTRA = [
+  ['あさがお', '🌺'], ['いわ', '🪨'], ['うんどうかい', '🏃'], ['えいせい', '🛰️'],
+  ['おんがく', '🎵'], ['かがく', '🧪'], ['きょうりゅう', '🦕'], ['くうき', '💨'],
+  ['こんちゅう', '🦗'], ['さばく', '🏜️'], ['しぜん', '🌳'], ['すいぞくかん', '🐠'],
+  ['せいざ', '✨'], ['そらまめ', '🫛'], ['たいよう', '☀️'], ['ちきゅう', '🌏'],
+  ['てんき', '🌤️'], ['としょかん', '📚'], ['なみ', '🌊'], ['にじ', '🌈'],
+  ['のうぎょう', '🌾'], ['はくぶつかん', '🏛️'], ['ひまわり', '🌻'], ['ふじさん', '🗻'],
+  ['へいわ', '🕊️'], ['ほうせき', '💎'], ['まつり', '🏮'], ['みらい', '🔭'],
+  ['むしめがね', '🔍'], ['めだか', '🐟'], ['もみじ', '🍁'], ['やきゅう', '⚾'],
+  ['ゆうえんち', '🎡'], ['ようがん', '🌋'], ['りく', '🏝️'], ['れきし', '📜'],
+  ['ろけっと', '🚀'], ['わかめ', '🌿'], ['がっき', '🎺'], ['ぎんが', '🌌'],
+  ['ぐんて', '🧤'], ['げんき', '💪'], ['ざっし', '📖'], ['じかん', '⏰'],
+  ['ずかん', '📚'], ['ぞうきん', '🧽'], ['だいち', '🌍'], ['でんき', '💡'],
+  ['どうぶつ', '🦁'], ['ばいおりん', '🎻'], ['びじゅつ', '🎨'], ['ぶんぼうぐ', '✏️'],
+  ['べんきょう', '📝'], ['ぼうえんきょう', '🔭'], ['ぱそこん', '💻'],
+  ['ぷらねたりうむ', '🌌'], ['ぽすたー', '🖼️'],
+];
+const SHIRITORI_ELEM = SHIRITORI_KIDS.concat(SHIRITORI_ELEM_EXTRA);
+
+// 小さい「ゃゅょっ」は大きい文字として扱い、末尾の「ー」は前の文字で判定する
+const SMALL_KANA = { 'ゃ': 'や', 'ゅ': 'ゆ', 'ょ': 'よ', 'っ': 'つ', 'ぁ': 'あ', 'ぃ': 'い', 'ぅ': 'う', 'ぇ': 'え', 'ぉ': 'お' };
+function shiritoriFirst(word) {
+  return SMALL_KANA[word[0]] || word[0];
+}
+function shiritoriLast(word) {
+  let i = word.length - 1;
+  while (i > 0 && word[i] === 'ー') i--;
+  return SMALL_KANA[word[i]] || word[i];
+}
+// 隣接リスト（頭文字→その文字で始まり「ん」で終わらない言葉）をプールごとにキャッシュ
+const shiritoriAdjCache = new WeakMap();
+function shiritoriAdj(pool) {
+  let adj = shiritoriAdjCache.get(pool);
+  if (adj) return adj;
+  const byFirst = new Map();
+  pool.forEach((w) => {
+    if (shiritoriLast(w[0]) === 'ん') return;
+    const f = shiritoriFirst(w[0]);
+    if (!byFirst.has(f)) byFirst.set(f, []);
+    byFirst.get(f).push(w);
+  });
+  const outCount = new Map();
+  pool.forEach((w) => {
+    outCount.set(w[0], (byFirst.get(shiritoriLast(w[0])) || []).length);
+  });
+  adj = { byFirst, outCount };
+  shiritoriAdjCache.set(pool, adj);
+  return adj;
+}
+function shiritoriHasNext(pool, word, used) {
+  const list = shiritoriAdj(pool).byFirst.get(shiritoriLast(word)) || [];
+  return list.some((w) => w[0] !== word && !used.has(w[0]));
+}
+// word から depth 回つなげる道があるか（深さ優先探索、候補の少ない順に試す）
+function shiritoriCanChain(pool, word, used, depth, budget) {
+  if (depth <= 0) return true;
+  if (budget.n-- <= 0) return true; // 探索上限を超えたら可とみなす（実プレイでは十分な上限）
+  const adj = shiritoriAdj(pool);
+  const cands = (adj.byFirst.get(shiritoriLast(word)) || [])
+    .filter((w) => !used.has(w[0]))
+    .sort((a, b) => adj.outCount.get(a[0]) - adj.outCount.get(b[0]));
+  for (const c of cands) {
+    used.add(c[0]);
+    const ok = shiritoriCanChain(pool, c[0], used, depth - 1, budget);
+    used.delete(c[0]);
+    if (ok) return true;
+  }
+  return false;
+}
+function pickShiritoriStart(pool, rounds = QUESTIONS_PER_SET) {
+  const cands = shuffle(pool.filter((w) => shiritoriLast(w[0]) !== 'ん'));
+  for (const w of cands) {
+    if (shiritoriCanChain(pool, w[0], new Set([w[0]]), rounds, { n: 20000 })) return w;
+  }
+  return cands[0];
+}
+// 純粋関数: 現在の言葉から次の1問を作る。残り回数分つなげる道がある言葉だけを正解にする
+function genShiritoriRound(current, used, pool, choiceCount, remaining = 1) {
+  const need = shiritoriLast(current[0]);
+  const adj = shiritoriAdj(pool);
+  const candidates = shuffle((adj.byFirst.get(need) || []).filter((w) => !used.has(w[0])));
+  const answer = candidates.find((w) =>
+    shiritoriCanChain(pool, w[0], new Set([...used, w[0]]), remaining - 1, { n: 20000 }));
+  if (!answer) return null;
+  const traps = pool.filter((w) => !used.has(w[0]) && w[0] !== answer[0] &&
+    shiritoriFirst(w[0]) === need && shiritoriLast(w[0]) === 'ん');
+  const wrongStart = pool.filter((w) => !used.has(w[0]) && w[0] !== answer[0] &&
+    shiritoriFirst(w[0]) !== need);
+  const distractors = [];
+  // 「ん」で終わる罠を混ぜて、負けルールを体験で学べるようにする
+  if (traps.length > 0 && Math.random() < 0.8) distractors.push(pick(traps));
+  for (const w of shuffle(wrongStart)) {
+    if (distractors.length >= choiceCount - 1) break;
+    if (!distractors.includes(w)) distractors.push(w);
+  }
+  if (distractors.length < choiceCount - 1) {
+    for (const w of shuffle(traps)) {
+      if (distractors.length >= choiceCount - 1) break;
+      if (!distractors.includes(w)) distractors.push(w);
+    }
+  }
+  return { need, answer, choices: shuffle([answer, ...distractors]) };
+}
+
+let shiritoriState = null;
+
+function startShiritori() {
+  const pool = course === 'kids' ? SHIRITORI_KIDS : SHIRITORI_ELEM;
+  const start = pickShiritoriStart(pool);
+  shiritoriState = {
+    round: 0, pool, chain: [start], used: new Set([start[0]]),
+    current: null, lock: false, timer: null,
+  };
+  customCleanup = () => {
+    if (shiritoriState && shiritoriState.timer) clearTimeout(shiritoriState.timer);
+    shiritoriState = null;
+    stopSpeaking();
+  };
+  collectWord(start[0], start[1]);
+  renderShiritori();
+  setFeedback(course === 'kids' ? 'ことばに たくさん ふれて、みずを ためよう！「ん」で おわる ことばは えらんじゃ ダメだよ' : 'ことばの バトンを つないでいこう！「ん」で おわる ことばは えらんじゃ ダメだよ', '');
+}
+
+function renderShiritori() {
+  const st = shiritoriState;
+  if (!st) return;
+  st.lock = false;
+  let r = genShiritoriRound(st.chain[st.chain.length - 1], st.used, st.pool, course === 'kids' ? 3 : 4, QUESTIONS_PER_SET - st.round);
+  if (!r) {
+    // 続きがなくなったら新しいしりとりを始める（スターはそのまま）
+    const start = pickShiritoriStart(st.pool);
+    st.chain = [start];
+    st.used = new Set([start[0]]);
+    r = genShiritoriRound(start, st.used, st.pool, course === 'kids' ? 3 : 4, QUESTIONS_PER_SET - st.round);
+  }
+  st.current = r;
+  const cur = st.chain[st.chain.length - 1];
+  $('#progress').textContent = `だい ${st.round + 1} もん ／ ${QUESTIONS_PER_SET} もん`;
+  const chainHtml = st.chain.slice(-5)
+    .map((w) => `<span class="chain-chip">${w[1]} ${w[0]}</span>`)
+    .join('<span class="chain-arrow">→</span>');
+  $('#question').innerHTML =
+    `<span class="prompt">🔗 しりとりリレー</span>` +
+    `<span class="stage-label">${kokugoStageLabel('shiritori')}</span>` +
+    `<span class="chain-row">${chainHtml}</span>` +
+    `<span class="big-word">${cur[1]} ${cur[0]}</span>` +
+    `<span class="prompt">「${r.need}」から はじまる ことばは どれ？</span>`;
+  const box = $('#choices');
+  box.className = 'choices shiritori-mode';
+  box.innerHTML = '';
+  const speakBtn = document.createElement('button');
+  speakBtn.className = 'choice-btn speak-btn';
+  speakBtn.textContent = '🔊 もんだいを きく';
+  speakBtn.addEventListener('click', () => speakJapanese(
+    `${cur[0]}。${r.need}から はじまる ことばは どれ？ ${r.choices.map((w) => w[0]).join('、')}`));
+  box.appendChild(speakBtn);
+  r.choices.forEach((w) => {
+    const btn = document.createElement('button');
+    btn.className = 'choice-btn word-choice';
+    btn.innerHTML = `<span class="word-emoji">${w[1]}</span><span>${w[0]}</span>`;
+    btn.addEventListener('click', () => answerShiritori(btn, w));
+    box.appendChild(btn);
+  });
+}
+
+function answerShiritori(btn, word) {
+  const st = shiritoriState;
+  if (!st || st.lock || btn.classList.contains('wrong')) return;
+  const r = st.current;
+  if (word[0] === r.answer[0]) {
+    st.lock = true;
+    btn.classList.add('correct');
+    totalStars++;
+    earnedThisSet++;
+    saveStars();
+    soundCorrect();
+    speakJapanese(word[0]);
+    const isNewWord = collectWord(word[0], word[1]);
+    st.chain.push(word);
+    st.used.add(word[0]);
+    setFeedback(
+      `${pick(PRAISES)}「${word[0]}」つながった！つぎは「${shiritoriLast(word[0])}」からだよ` +
+      (isNewWord ? ' 📚 ことばずかんに とうろく！' : ''),
+      'good'
+    );
+    st.timer = setTimeout(() => {
+      if (shiritoriState !== st) return;
+      st.round++;
+      if (st.round >= QUESTIONS_PER_SET) {
+        const chainText = st.chain.map((w) => w[0]).join(' → ');
+        shiritoriState = null;
+        finishCustomSet(
+          earnedThisSet === QUESTIONS_PER_SET
+            ? 'ことばの バトン、ぜんぶ つながった！🏆'
+            : `${QUESTIONS_PER_SET}もん おわったよ！`,
+          `つないだ ことば：${chainText}`
+        );
+      } else {
+        renderShiritori();
+        setFeedback('つぎの ことばを えらんでね', '');
+      }
+    }, 1600);
+  } else {
+    btn.classList.add('wrong');
+    btn.disabled = true;
+    soundTry();
+    if (shiritoriLast(word[0]) === 'ん') {
+      setFeedback(
+        `おしい！「${word[0]}」は「ん」で おわるから、しりとりが おしまいに なっちゃうよ。ほかの ことばを さがそう💪`,
+        'try'
+      );
+    } else {
+      setFeedback(
+        `おしい！「${word[0]}」は「${shiritoriFirst(word[0])}」から はじまるよ。「${r.need}」から はじまる ことばを さがそう💪`,
+        'try'
+      );
+    }
+  }
+}
+
+/* ============ おんどくものがたり（音読＋内容理解） ============ */
+// 動画の要点: 音読で流暢に読めるようになると、ワーキングメモリーに余裕が生まれ内容理解が進む。
+// だから「こえに出して読む→内容の質問」を1セットにする。タイマーで急がせる設計はしない。
+// しょうがくせいは小3・4年の壁に備え、指示語（これ・それ）・接続詞（だから・でも）の理解も問う。
+// 文はすべて自作のオリジナル。
+const ONDOKU_KIDS = [
+  { emoji: '🐰', text: 'うさぎが にんじんを たべました。おなかが いっぱいに なりました。',
+    q: 'うさぎが たべたのは なに？', choices: ['にんじん', 'りんご', 'パン', 'さかな'], answer: 'にんじん',
+    hint: 'さいしょの 文を もういちど よんでみよう。' },
+  { emoji: '🐶', text: 'いぬが こうえんを はしりました。ともだちが まって いました。',
+    q: 'いぬが はしったのは どこ？', choices: ['こうえん', 'うみ', 'やま', 'いえ'], answer: 'こうえん',
+    hint: '「○○を はしりました」の ○○を さがそう。' },
+  { emoji: '🐸', text: 'あめが ふって きました。かえるが うれしそうに なきました。',
+    q: 'うれしそうに ないたのは だれ？', choices: ['かえる', 'ねこ', 'とり', 'うさぎ'], answer: 'かえる',
+    hint: 'あめが ふって うれしいのは どの どうぶつかな？' },
+  { emoji: '🐱', text: 'ねこが まどの そばで ねむりました。ゆめで さかなを つりました。',
+    q: 'ねこは ゆめで なにを した？', choices: ['さかなを つった', 'はしった', 'うたった', 'およいだ'], answer: 'さかなを つった',
+    hint: '「ゆめで」の あとを よんでみよう。' },
+  { emoji: '🚃', text: 'でんしゃが えきに とまりました。おばあさんが のって きました。',
+    q: 'でんしゃに のって きたのは だれ？', choices: ['おばあさん', 'こども', 'せんせい', 'いぬ'], answer: 'おばあさん',
+    hint: '2つめの 文を よんでみよう。' },
+  { emoji: '🍓', text: 'いちごを ひとつ たべました。あまくて おいしかったです。',
+    q: 'いちごは どんな あじだった？', choices: ['あまい', 'からい', 'すっぱいだけ', 'にがい'], answer: 'あまい',
+    hint: '「○○くて おいしかった」の ○○だよ。' },
+  { emoji: '🐢', text: 'かめが ゆっくり あるきました。はなの そばで とまりました。',
+    q: 'かめが とまったのは どこ？', choices: ['はなの そば', 'かわの なか', 'きの うえ', 'いえの なか'], answer: 'はなの そば',
+    hint: '「○○の そばで とまりました」を さがそう。' },
+  { emoji: '🐦', text: 'あさ、たいようが のぼりました。とりが げんきに うたいました。',
+    q: 'げんきに うたったのは だれ？', choices: ['とり', 'かえる', 'ねこ', 'さかな'], answer: 'とり',
+    hint: 'あさに うたうのは どの どうぶつかな？' },
+  { emoji: '🐘', text: 'ぞうが はなで みずを すいました。せなかに かけました。',
+    q: 'ぞうは みずを どこに かけた？', choices: ['せなか', 'あたま', 'あし', 'みみ'], answer: 'せなか',
+    hint: '2つめの 文の さいしょを よんでみよう。' },
+  { emoji: '🎈', text: 'あかい ふうせんが そらへ とびました。こどもが てを ふりました。',
+    q: 'ふうせんは なにいろ？', choices: ['あか', 'あお', 'きいろ', 'みどり'], answer: 'あか',
+    hint: 'さいしょの ことばを よんでみよう。' },
+  { emoji: '🐟', text: 'さかなが かわを およぎました。きらきら ひかりました。',
+    q: 'さかなが およいだのは どこ？', choices: ['かわ', 'うみ', 'いけ', 'プール'], answer: 'かわ',
+    hint: '「○○を およぎました」の ○○だよ。' },
+  { emoji: '🍞', text: 'パンを やきました。いい においが しました。',
+    q: 'いい においが したのは なにを やいたから？', choices: ['パン', 'さかな', 'にく', 'やさい'], answer: 'パン',
+    hint: 'さいしょの 文を よんでみよう。' },
+  { emoji: '🦋', text: 'ちょうが はなに とまりました。はねを ひらひら させました。',
+    q: 'ちょうが とまったのは どこ？', choices: ['はな', 'き', 'いし', 'くさ'], answer: 'はな',
+    hint: '「○○に とまりました」を さがそう。' },
+  { emoji: '🦉', text: 'よるに ほしが ひかりました。ふくろうが きに とまりました。',
+    q: 'きに とまったのは だれ？', choices: ['ふくろう', 'とり', 'ねこ', 'ちょう'], answer: 'ふくろう',
+    hint: 'よるに うごく とりを おもいだそう。' },
+];
+
+const ONDOKU_ELEM = [
+  { emoji: '⭐', text: 'としょしつで ほしの ほんを かりました。それは うちゅうの ひみつが たくさん のっている ほんでした。',
+    q: '「それ」は なにを さしている？', choices: ['ほしの ほん', 'としょしつ', 'うちゅう', 'ひみつ'], answer: 'ほしの ほん',
+    hint: '「それ」の まえの 文で、かりた ものを さがそう。' },
+  { emoji: '🌧️', text: 'あさから あめが ふって いました。だから サッカーの しあいは ちゅうしに なりました。',
+    q: 'しあいが ちゅうしに なったのは なぜ？', choices: ['あめが ふったから', 'かぜが つよかったから', 'ゆきが ふったから', 'あつかったから'], answer: 'あめが ふったから',
+    hint: '「だから」の まえに、りゆうが かいてあるよ。' },
+  { emoji: '🏃', text: 'ぼくは みじかい きょりを はやく はしれます。でも、ながい きょりを はしるのは にがてです。',
+    q: 'ぼくが にがてなのは どれ？', choices: ['ながい きょりを はしること', 'みじかい きょりを はしること', 'およぐこと', 'とぶこと'], answer: 'ながい きょりを はしること',
+    hint: '「でも」の あとに、にがてな ことが かいてあるよ。' },
+  { emoji: '🌱', text: 'はたけに たねを まきました。まいにち みずを やりました。やがて、ちいさな めが でて きました。',
+    q: 'めが でる まえに したことは どれ？', choices: ['まいにち みずを やった', 'はなを つんだ', 'みを たべた', 'はたけを うった'], answer: 'まいにち みずを やった',
+    hint: '文の じゅんばんを おもいだそう。たね→みず→め、だね。' },
+  { emoji: '🚲', text: 'おとうとは じてんしゃに のれるように なりました。しかし、さかみちでは おりて おして いきます。',
+    q: 'おとうとは さかみちで どうする？', choices: ['おりて おしていく', 'はやく こぐ', 'うたを うたう', 'とまって まつ'], answer: 'おりて おしていく',
+    hint: '「しかし」の あとを よんでみよう。' },
+  { emoji: '🍃', text: 'けんびきょうで はっぱを みました。ちいさな あなが たくさん あいて いました。これが きこうです。',
+    q: '「これ」は なにを さしている？', choices: ['はっぱの ちいさな あな', 'けんびきょう', 'はっぱ ぜんぶ', 'き'], answer: 'はっぱの ちいさな あな',
+    hint: '「これ」の すぐ まえの 文を よんでみよう。' },
+  { emoji: '🦋', text: 'にわで みた むしの なまえを しりたかったので、ずかんで しらべました。',
+    q: 'ずかんで しらべたのは なぜ？', choices: ['むしの なまえを しりたかったから', 'むしを つかまえたかったから', 'にわに いきたかったから', 'ずかんが すきだから'], answer: 'むしの なまえを しりたかったから',
+    hint: '「〜ので」の まえに りゆうが あるよ。' },
+  { emoji: '🍚', text: 'きゅうしょくの まえに、てを あらいました。それから、みんなで いただきますを しました。',
+    q: 'さいしょに したことは どれ？', choices: ['てを あらった', 'いただきますを した', 'ごはんを たべた', 'かたづけた'], answer: 'てを あらった',
+    hint: '「それから」は、あとで することの まえに つくよ。' },
+  { emoji: '☁️', text: 'そらに くもが ふえて きました。やがて かぜが つよくなり、きの はが ゆれました。',
+    q: 'さいしょに おきたことは どれ？', choices: ['くもが ふえた', 'かぜが つよくなった', 'はが ゆれた', 'あめが ふった'], answer: 'くもが ふえた',
+    hint: '文を じゅんばんに おもいだそう。' },
+  { emoji: '🐱', text: 'ねこは ダンボールの はこに はいりました。その はこは、ぼくが さっき あけた ばかりの はこでした。',
+    q: '「その はこ」は どんな はこ？', choices: ['さっき あけた ばかりの はこ', 'ふるい はこ', 'おおきな はこ', 'あかい はこ'], answer: 'さっき あけた ばかりの はこ',
+    hint: '「その はこは、〜」の あとを よんでみよう。' },
+  { emoji: '🎹', text: 'まいにち ピアノの れんしゅうを しました。だから、はっぴょうかいで おちついて ひけました。',
+    q: 'おちついて ひけたのは なぜ？', choices: ['まいにち れんしゅうしたから', 'ピアノが あたらしかったから', 'ともだちが いたから', 'きょくが みじかかったから'], answer: 'まいにち れんしゅうしたから',
+    hint: '「だから」の まえに りゆうが あるよ。' },
+  { emoji: '📕', text: 'この ほんは とても あつかったです。でも、えが おおくて たのしかったので、さいごまで よめました。',
+    q: 'さいごまで よめたのは なぜ？', choices: ['えが おおくて たのしかったから', 'ほんが うすかったから', 'もじが おおきかったから', 'はやく よめたから'], answer: 'えが おおくて たのしかったから',
+    hint: '「でも」の あとの 文を よんでみよう。' },
+  { emoji: '🏔️', text: 'かわの みずは とても つめたかったです。なぜなら、やまの ゆきが とけて ながれて くるからです。',
+    q: 'みずが つめたいのは なぜ？', choices: ['やまの ゆきが とけて くるから', 'かわが ふかいから', 'あさ はやかったから', 'かぜが ふいたから'], answer: 'やまの ゆきが とけて くるから',
+    hint: '「なぜなら」の あとに りゆうが かいてあるよ。' },
+  { emoji: '🗺️', text: 'かのじょは ちずを よく みました。そして、みぎの みちを えらんで あるきだしました。',
+    q: 'かのじょが えらんだのは どちらの みち？', choices: ['みぎの みち', 'ひだりの みち', 'まっすぐの みち', 'もどる みち'], answer: 'みぎの みち',
+    hint: '「そして」の あとを よんでみよう。' },
+  { emoji: '🚀', text: 'ロケットの もけいを なおしました。しかし、ぶひんが ひとつ たりませんでした。',
+    q: 'たりなかったのは なに？', choices: ['ぶひん', 'のり', 'いろ', 'じかん'], answer: 'ぶひん',
+    hint: '「しかし」の あとの 文を よんでみよう。' },
+  { emoji: '☂️', text: 'かれは かさを もって でかけました。けれども、すぐに あめが やんで しまいました。',
+    q: 'てんきは どう なった？', choices: ['あめが やんだ', 'あめが つよくなった', 'ゆきに なった', 'かぜが やんだ'], answer: 'あめが やんだ',
+    hint: '「けれども」は、まえと ちがう ことが おきるときに つかうよ。' },
+];
+
+let ondokuState = null;
+
+function startOndoku() {
+  const pool = course === 'kids' ? ONDOKU_KIDS : ONDOKU_ELEM;
+  const vocabPool = course === 'kids' ? ONDOKU_VOCAB_KIDS : ONDOKU_VOCAB_ELEM;
+  const withVocab = pool.map((item, i) => ({ ...item, vocab: vocabPool[i] || [] }));
+  ondokuState = {
+    idx: 0,
+    questions: shuffle(withVocab).slice(0, QUESTIONS_PER_SET),
+    phase: 'read', lock: false, timer: null,
+  };
+  customCleanup = () => {
+    if (ondokuState && ondokuState.timer) clearTimeout(ondokuState.timer);
+    ondokuState = null;
+    stopSpeaking();
+  };
+  renderOndokuRead();
+  setFeedback(course === 'kids'
+    ? 'おはなしを きいて、ことばの みずを ためよう。なんかい きいても いいよ'
+    : 'あせらなくて いいよ。すらすら よめるまで、なんかいでも よんでみよう', '');
+}
+
+function renderOndokuRead() {
+  const st = ondokuState;
+  if (!st) return;
+  st.phase = 'read';
+  st.lock = false;
+  const item = st.questions[st.idx];
+  $('#progress').textContent = `だい ${st.idx + 1} もん ／ ${QUESTIONS_PER_SET} もん`;
+  // 知らないことばはタップで意味と読み上げが出る（未知語で理解が崩れないよう支える）
+  let storyHtml = item.text;
+  const vocabByWord = new Map();
+  (item.vocab || []).slice()
+    .sort((a, b) => b[0].length - a[0].length)
+    .forEach(([w, e, m], i) => {
+      vocabByWord.set(w, [e, m]);
+      storyHtml = storyHtml.replace(w, `\u0001${i}\u0002`);
+    });
+  (item.vocab || []).slice()
+    .sort((a, b) => b[0].length - a[0].length)
+    .forEach(([w], i) => {
+      storyHtml = storyHtml.replace(`\u0001${i}\u0002`,
+        `<button class="vocab-word" data-vocab="${w}">${w}</button>`);
+    });
+  $('#question').innerHTML =
+    `<span class="prompt">📖 おんどくものがたり</span>` +
+    `<span class="stage-label">${kokugoStageLabel('ondoku')}</span>` +
+    `<span class="story-emoji">${item.emoji}</span>` +
+    `<span class="story-text">${storyHtml}</span>` +
+    `<span class="vocab-meaning-box" id="vocab-meaning">わからない ことば（あおい ことば）は タップしてみよう。いみと こえが でるよ🔊</span>` +
+    (course === 'kids'
+      ? `<span class="prompt">おはなしを きいてみよう。おうちのひとに よんでもらっても いいよ</span>`
+      : `<span class="prompt">こえに だして よんでみよう</span>`);
+  document.querySelectorAll('.vocab-word').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const w = btn.dataset.vocab;
+      const info = vocabByWord.get(w) || ['🔤', ''];
+      const isNewWord = collectWord(w, info[0], info[1], 'おはなし');
+      const boxEl = document.getElementById('vocab-meaning');
+      if (boxEl) {
+        boxEl.textContent = `${info[0]}「${w}」は ${info[1]}、だよ。` +
+          (isNewWord ? ' 📚 ことばずかんに とうろく！' : '');
+      }
+      speakJapanese(`${w}。${info[1]}`);
+    });
+  });
+  const box = $('#choices');
+  box.className = 'choices ondoku-mode';
+  box.innerHTML = '';
+  const speakBtn = document.createElement('button');
+  speakBtn.className = 'choice-btn speak-btn';
+  speakBtn.textContent = course === 'kids' ? '🔊 おはなしを きく' : '🔊 おてほんを きく';
+  speakBtn.addEventListener('click', () => speakJapanese(item.text));
+  box.appendChild(speakBtn);
+  const doneBtn = document.createElement('button');
+  doneBtn.className = 'choice-btn ondoku-done-btn';
+  doneBtn.textContent = course === 'kids' ? '👂 きいたよ！クイズへ' : '🗣️ こえに だして よんだよ！';
+  doneBtn.addEventListener('click', () => renderOndokuQuiz());
+  box.appendChild(doneBtn);
+}
+
+function renderOndokuQuiz() {
+  const st = ondokuState;
+  if (!st) return;
+  st.phase = 'quiz';
+  st.lock = false;
+  const item = st.questions[st.idx];
+  $('#progress').textContent = `だい ${st.idx + 1} もん ／ ${QUESTIONS_PER_SET} もん`;
+  $('#question').innerHTML =
+    `<span class="prompt">📖 おんどくものがたり クイズ</span>` +
+    `<span class="stage-label">${kokugoStageLabel('ondoku')}</span>` +
+    `<span class="story-emoji">${item.emoji}</span>` +
+    `<span class="big-word">${item.q}</span>`;
+  setFeedback('おはなしを おもいだして こたえてね', '');
+  const box = $('#choices');
+  box.className = 'choices ondoku-mode';
+  box.innerHTML = '';
+  shuffle(item.choices).forEach((c) => {
+    const btn = document.createElement('button');
+    btn.className = 'choice-btn small-choice';
+    btn.textContent = c;
+    btn.addEventListener('click', () => answerOndoku(btn, c));
+    box.appendChild(btn);
+  });
+  const quizSpeakBtn = document.createElement('button');
+  quizSpeakBtn.className = 'choice-btn speak-btn';
+  quizSpeakBtn.textContent = '🔊 もんだいを きく';
+  quizSpeakBtn.addEventListener('click', () =>
+    speakJapanese(`${item.q} ${item.choices.join('、')}`));
+  box.appendChild(quizSpeakBtn);
+  // 精読の工夫: もう一度読みに戻れる（ペナルティなし）
+  const rereadBtn = document.createElement('button');
+  rereadBtn.className = 'choice-btn speak-btn';
+  rereadBtn.textContent = course === 'kids' ? '↩️ もういちど おはなしを きく' : '↩️ もういちど おはなしを よむ';
+  rereadBtn.addEventListener('click', () => {
+    renderOndokuRead();
+    setFeedback(course === 'kids' ? 'もういちど きくと、こたえが みつかりやすいよ' : 'もういちど よむと、こたえが みつかりやすいよ', '');
+  });
+  box.appendChild(rereadBtn);
+}
+
+function answerOndoku(btn, choice) {
+  const st = ondokuState;
+  if (!st || st.lock || btn.classList.contains('wrong')) return;
+  const item = st.questions[st.idx];
+  if (choice === item.answer) {
+    st.lock = true;
+    btn.classList.add('correct');
+    totalStars++;
+    earnedThisSet++;
+    saveStars();
+    soundCorrect();
+    (item.vocab || []).forEach(([w, e, m]) => collectWord(w, e, m, 'おはなし'));
+    setFeedback(course === 'kids' ? `${pick(PRAISES)} よく きけて いたね！スターを ゲット！` : `${pick(PRAISES)} よく よめて いたね！スターを ゲット！`, 'good');
+    st.timer = setTimeout(() => {
+      if (ondokuState !== st) return;
+      st.idx++;
+      if (st.idx >= QUESTIONS_PER_SET) {
+        ondokuState = null;
+        finishCustomSet(
+          earnedThisSet === QUESTIONS_PER_SET
+            ? 'ぜんぶ よく よめた！かんぺきだね！🏆'
+            : `${QUESTIONS_PER_SET}もん おわったよ！`,
+          course === 'kids' ? 'おはなしを たくさん きくと、ことばの みずが たまっていくよ💧' : 'こえに だして よむと、おはなしが あたまに のこりやすいよ📖'
+        );
+      } else {
+        renderOndokuRead();
+        setFeedback(course === 'kids' ? 'つぎの おはなしだよ。よく きいてみよう' : 'つぎの おはなしだよ。こえに だして よんでみよう', '');
+      }
+    }, 1500);
+  } else {
+    btn.classList.add('wrong');
+    btn.disabled = true;
+    soundTry();
+    setFeedback(`おしい！ヒント：${item.hint} もういちど やってみよう💪`, 'try');
+  }
+}
+
+/* ============ うつしがきノート（転写） ============ */
+// 動画の要点: 転写（書き写し）は流暢に読む力を育てる手段。お手本を見ながら一文字ずつ写す。
+// しょうがくせいは接続詞・指示語を含む文を写し、小3・4年の壁（文法の基礎）に備える。
+// 文はすべて自作のオリジナル。[表示文（分かち書き）, 絵文字]
+const UTSUSHI_KIDS = [
+  ['あかい はな', '🌸'],
+  ['おおきい いぬ', '🐶'],
+  ['ちいさい ねこ', '🐱'],
+  ['あまい いちご', '🍓'],
+  ['そらを とぶ とり', '🐦'],
+  ['かわを およぐ さかな', '🐟'],
+  ['あめが ふる', '🌧️'],
+  ['ゆきが つもる', '❄️'],
+  ['ほしが ひかる', '⭐'],
+  ['つきが でる', '🌙'],
+  ['はなが さく', '🌷'],
+  ['ともだちと あそぶ', '🧒'],
+  ['えほんを よむ', '📖'],
+  ['うたを うたう', '🎵'],
+  ['てを あらう', '🧼'],
+  ['あさごはんを たべる', '🍚'],
+];
+
+const UTSUSHI_ELEM = [
+  ['あめが ふった。だから かさを さした。', '☂️'],
+  ['かぜが つよい。でも たこは よく あがった。', '🪁'],
+  ['これは わたしの ほんです。', '📕'],
+  ['それは だれの かばんですか。', '🎒'],
+  ['ほんを よんだ。そして えを かいた。', '🎨'],
+  ['あしたは はれる。だから えんそくに いく。', '🚌'],
+  ['さむい けれども そとで あそんだ。', '🧣'],
+  ['その はなは あかくて きれいだ。', '🌹'],
+  ['この みちを まっすぐ いこう。', '🛣️'],
+  ['ゆきが とけた。やがて はるが きた。', '🌸'],
+  ['まどを あけたら かぜが はいった。', '🪟'],
+  ['ともだちが きたので いっしょに あそんだ。', '🧒'],
+  ['やまに のぼると うみが みえた。', '⛰️'],
+  ['かれは はやく おきた。なぜなら でんしゃに のるからだ。', '🚃'],
+];
+
+// 転写の文字タイルを作る純粋関数: 正解の文字（重複あり）＋ダミー文字を混ぜる
+const UTSUSHI_DUMMY_KANA = 'あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん';
+function genUtsushiTiles(target, dummyCount) {
+  const chars = [...target];
+  const dummies = [];
+  const pool = shuffle([...UTSUSHI_DUMMY_KANA].filter((c) => !chars.includes(c)));
+  for (const c of pool) {
+    if (dummies.length >= dummyCount) break;
+    dummies.push(c);
+  }
+  return shuffle(chars.concat(dummies).map((c, i) => ({ ch: c, id: i })));
+}
+
+let utsushiState = null;
+
+function startUtsushi() {
+  const pool = course === 'kids' ? UTSUSHI_KIDS : UTSUSHI_ELEM;
+  utsushiState = {
+    idx: 0,
+    questions: shuffle(pool).slice(0, QUESTIONS_PER_SET),
+    pos: 0, tiles: [], usedTiles: new Set(), mistakes: 0,
+    lock: false, timer: null,
+  };
+  customCleanup = () => {
+    if (utsushiState && utsushiState.timer) clearTimeout(utsushiState.timer);
+    utsushiState = null;
+    stopSpeaking();
+  };
+  renderUtsushi(true);
+  setFeedback('おてほんを よく 見て、文字タイルを じゅんばんに タップしよう', '');
+}
+
+function utsushiTarget(st) {
+  return st.questions[st.idx][0].replace(/ /g, '');
+}
+
+function renderUtsushi(newQuestion) {
+  const st = utsushiState;
+  if (!st) return;
+  const [display, emoji] = st.questions[st.idx];
+  const target = utsushiTarget(st);
+  if (newQuestion) {
+    st.pos = 0;
+    st.mistakes = 0;
+    st.usedTiles = new Set();
+    st.tiles = genUtsushiTiles(target, course === 'kids' ? 2 : 3);
+    st.lock = false;
+  }
+  $('#progress').textContent = `だい ${st.idx + 1} もん ／ ${QUESTIONS_PER_SET} もん`;
+  const built = [...target].map((c, i) => {
+    if (i < st.pos) return `<span class="built-char done">${c}</span>`;
+    if (i === st.pos) return '<span class="built-char next">＿</span>';
+    return '<span class="built-char">・</span>';
+  }).join('');
+  $('#question').innerHTML =
+    `<span class="prompt">✏️ うつしがきノート</span>` +
+    `<span class="stage-label">${kokugoStageLabel('utsushi')}</span>` +
+    `<span class="story-emoji">${emoji}</span>` +
+    `<span class="model-sentence">${display}</span>` +
+    `<span class="built-row">${built}</span>`;
+  const box = $('#choices');
+  box.className = 'choices utsushi-mode';
+  box.innerHTML = '';
+  const modelSpeakBtn = document.createElement('button');
+  modelSpeakBtn.className = 'choice-btn speak-btn';
+  modelSpeakBtn.textContent = '🔊 おてほんを きく';
+  modelSpeakBtn.addEventListener('click', () => speakJapanese(display.replace(/ /g, '')));
+  box.appendChild(modelSpeakBtn);
+  const grid = document.createElement('div');
+  grid.className = 'tile-grid';
+  st.tiles.forEach((tile) => {
+    const btn = document.createElement('button');
+    btn.className = 'tile-btn' + (st.usedTiles.has(tile.id) ? ' used' : '');
+    btn.textContent = tile.ch;
+    btn.disabled = st.usedTiles.has(tile.id);
+    btn.addEventListener('click', () => tapUtsushiTile(btn, tile));
+    grid.appendChild(btn);
+  });
+  box.appendChild(grid);
+}
+
+function tapUtsushiTile(btn, tile) {
+  const st = utsushiState;
+  if (!st || st.lock || st.usedTiles.has(tile.id)) return;
+  const target = utsushiTarget(st);
+  const expected = [...target][st.pos];
+  if (tile.ch === expected) {
+    st.usedTiles.add(tile.id);
+    st.pos++;
+    tone(440 + st.pos * 40, 0, 0.08, 'triangle', 0.1);
+    if (st.pos >= [...target].length) {
+      st.lock = true;
+      totalStars++;
+      earnedThisSet++;
+      saveStars();
+      soundCorrect();
+      speakJapanese(st.questions[st.idx][0].replace(/ /g, ''));
+      renderUtsushi(false);
+      setFeedback(`${pick(PRAISES)} ぜんぶ うつせたね！スターを ゲット！`, 'good');
+      st.timer = setTimeout(() => {
+        if (utsushiState !== st) return;
+        st.idx++;
+        if (st.idx >= QUESTIONS_PER_SET) {
+          utsushiState = null;
+          finishCustomSet(
+            earnedThisSet === QUESTIONS_PER_SET
+              ? 'ぜんぶ きれいに うつせた！かんぺきだね！🏆'
+              : `${QUESTIONS_PER_SET}もん おわったよ！`,
+            'うつしがきを つづけると、文が すらすら 読めるように なるよ✏️'
+          );
+        } else {
+          renderUtsushi(true);
+          setFeedback('つぎの 文だよ。おてほんを よく 見てね', '');
+        }
+      }, 1600);
+    } else {
+      renderUtsushi(false);
+      setFeedback(`いいね！つぎは ${st.pos + 1}ばんめの 文字だよ`, '');
+    }
+  } else {
+    st.mistakes++;
+    soundTry();
+    btn.classList.add('wrong');
+    setTimeout(() => btn.classList.remove('wrong'), 500);
+    if (st.mistakes >= 2) {
+      // 2回間違えたら次の文字そのものを手がかりとして出す（自信を削らない）
+      setFeedback(`おしい！ヒント：つぎは「${expected}」だよ。おてほんの ${st.pos + 1}ばんめを 見てね💪`, 'try');
+    } else {
+      setFeedback(`おしい！おてほんの ${st.pos + 1}ばんめの 文字を よく 見て、同じ かたちの タイルを さがそう💪`, 'try');
+    }
+  }
+}
+
+
+/* ============ ことばあつめ・ことばずかん（語彙の量と幅） ============ */
+// 動画の要点: 知っていることばの多さが読む力を安定して支える。
+// 未知語が文章の1割を超えると理解が崩れる／先に語彙が伸びた子はあとから読解も伸びる。
+// だから語彙そのものを集めて増やすゲーム（ことばあつめ）と、
+// 出会った言葉が貯まっていくコレクション（ことばずかん）を中心に据える。
+// 言葉・意味・場面はすべて自作のオリジナル。[ことば, 絵文字, 短い意味, 分野]
+
+// ようちえん: 身近な言葉（動物・食べ物・自然・からだ・乗り物・道具）
+const KOTOBA_KIDS = [
+  ['いぬ', '🐶', 'わんわん なく どうぶつ', 'どうぶつ'],
+  ['ねこ', '🐱', 'にゃあと なく どうぶつ', 'どうぶつ'],
+  ['うさぎ', '🐰', 'みみが ながい どうぶつ', 'どうぶつ'],
+  ['ぞう', '🐘', 'はなが ながい おおきな どうぶつ', 'どうぶつ'],
+  ['きりん', '🦒', 'くびが とても ながい どうぶつ', 'どうぶつ'],
+  ['かめ', '🐢', 'こうらを せおった のろい どうぶつ', 'どうぶつ'],
+  ['ぺんぎん', '🐧', 'とべないけれど およげる とり', 'どうぶつ'],
+  ['かえる', '🐸', 'ぴょんぴょん とぶ みどりの いきもの', 'どうぶつ'],
+  ['ちょう', '🦋', 'はねで ひらひら とぶ むし', 'どうぶつ'],
+  ['さかな', '🐟', 'みずの なかを およぐ いきもの', 'どうぶつ'],
+  ['りんご', '🍎', 'あかくて まるい くだもの', 'たべもの'],
+  ['ばなな', '🍌', 'きいろくて ながい くだもの', 'たべもの'],
+  ['いちご', '🍓', 'あかくて あまい くだもの', 'たべもの'],
+  ['にんじん', '🥕', 'オレンジいろの ながい やさい', 'たべもの'],
+  ['おにぎり', '🍙', 'ごはんを にぎって つくる たべもの', 'たべもの'],
+  ['ぱん', '🍞', 'こむぎこを やいて つくる たべもの', 'たべもの'],
+  ['ぎゅうにゅう', '🥛', 'うしから とれる しろい のみもの', 'たべもの'],
+  ['たまご', '🥚', 'とりが うむ まるい もの', 'たべもの'],
+  ['あめ', '🌧️', 'そらから ふる みず', 'しぜん'],
+  ['ゆき', '❄️', 'そらから ふる しろくて つめたい もの', 'しぜん'],
+  ['たいよう', '☀️', 'ひるま ひかって あたたかくする ほし', 'しぜん'],
+  ['つき', '🌙', 'よるの そらに ひかる まるい もの', 'しぜん'],
+  ['ほし', '⭐', 'よるの そらで ひかる もの', 'しぜん'],
+  ['うみ', '🌊', 'しおみずが ひろがる ところ', 'しぜん'],
+  ['やま', '⛰️', 'たかく もりあがった ところ', 'しぜん'],
+  ['はな', '🌸', 'きれいに さく しょくぶつ', 'しぜん'],
+  ['かわ', '🏞️', 'みずが ながれる ところ', 'しぜん'],
+  ['にじ', '🌈', 'あめの あと そらに でる 7いろの もの', 'しぜん'],
+  ['あたま', '🧠', 'からだの いちばん うえの ところ', 'からだ'],
+  ['て', '✋', 'ものを つかむ からだの ところ', 'からだ'],
+  ['あし', '🦶', 'あるくときに つかう からだの ところ', 'からだ'],
+  ['め', '👀', 'ものを みる からだの ところ', 'からだ'],
+  ['みみ', '👂', 'おとを きく からだの ところ', 'からだ'],
+  ['くち', '👄', 'たべたり はなしたりする ところ', 'からだ'],
+  ['おなか', '🍽️', 'たべものが はいる からだの ところ', 'からだ'],
+  ['くるま', '🚗', 'みちを はしる のりもの', 'のりもの'],
+  ['でんしゃ', '🚃', 'せんろを はしる のりもの', 'のりもの'],
+  ['ひこうき', '✈️', 'そらを とぶ のりもの', 'のりもの'],
+  ['ふね', '🚢', 'うみを すすむ のりもの', 'のりもの'],
+  ['じてんしゃ', '🚲', 'ペダルを こいで すすむ のりもの', 'のりもの'],
+  ['かさ', '🌂', 'あめの ひに さす どうぐ', 'どうぐ'],
+  ['はさみ', '✂️', 'かみを きる どうぐ', 'どうぐ'],
+  ['えんぴつ', '✏️', 'もじや えを かく どうぐ', 'どうぐ'],
+  ['とけい', '🕐', 'じかんを おしえる どうぐ', 'どうぐ'],
+  ['ぼうし', '🧢', 'あたまに かぶる もの', 'どうぐ'],
+  ['くつ', '👟', 'あしに はく もの', 'どうぐ'],
+  ['ほん', '📕', 'もじや えが のっている もの', 'どうぐ'],
+  ['かばん', '👜', 'ものを いれて もつ ふくろ', 'どうぐ'],
+];
+
+// しょうがくせい: 分野を広げ、少し上の語彙・気持ち・つなぎことばも混ぜる
+const KOTOBA_ELEM = [
+  ['かんさつ', '🔍', 'よく みて ようすを しらべる こと', 'べんきょう'],
+  ['じっけん', '🧪', 'ためして ほんとうか たしかめる こと', 'べんきょう'],
+  ['ずかん', '📚', 'どうぶつや しょくぶつを しらべる ほん', 'べんきょう'],
+  ['としょかん', '🏫', 'ほんを かりられる ところ', 'ばしょ'],
+  ['はくぶつかん', '🏛️', 'めずらしい ものを あつめて みせる ところ', 'ばしょ'],
+  ['すいぞくかん', '🐠', 'うみの いきものを みせる ところ', 'ばしょ'],
+  ['うちゅう', '🚀', 'ほしや ちきゅうが ある ひろい ところ', 'うちゅう'],
+  ['ちきゅう', '🌏', 'わたしたちが すんでいる ほし', 'うちゅう'],
+  ['わくせい', '🪐', 'たいようの まわりを まわる ほし', 'うちゅう'],
+  ['せいざ', '✨', 'ほしを つないで かたちに したもの', 'うちゅう'],
+  ['ぎんが', '🌌', 'ほしが たくさん あつまった もの', 'うちゅう'],
+  ['ろけっと', '🚀', 'うちゅうへ とぶ のりもの', 'うちゅう'],
+  ['えいせい', '🛰️', 'ちきゅうの まわりを まわる もの', 'うちゅう'],
+  ['ぼうえんきょう', '🔭', 'とおくの ものを おおきく みせる どうぐ', 'どうぐ'],
+  ['けんびきょう', '🔬', 'ちいさい ものを おおきく みせる どうぐ', 'どうぐ'],
+  ['むしめがね', '🔎', 'ちいさい ものを おおきく みせる どうぐ', 'どうぐ'],
+  ['かんきょう', '🌏', 'まわりの しぜんや くらしの ようす', 'しぜん'],
+  ['きせつ', '🍂', 'はる・なつ・あき・ふゆの こと', 'しぜん'],
+  ['しんりん', '🌲', 'きが たくさん はえた ところ', 'しぜん'],
+  ['さばく', '🏜️', 'すなが ひろがる あつい ところ', 'しぜん'],
+  ['かざん', '🌋', 'ようがんが ふきだす ことがある やま', 'しぜん'],
+  ['かいよう', '🌊', 'ひろい うみの こと', 'しぜん'],
+  ['てんき', '🌤️', 'はれや あめなど そらの ようす', 'しぜん'],
+  ['きょうりゅう', '🦕', 'むかし いた おおきな いきもの', 'どうぶつ'],
+  ['こんちゅう', '🦗', 'あしが 6ほんある むしの なかま', 'どうぶつ'],
+  ['やきゅう', '⚾', 'ボールを うったり とったりする スポーツ', 'スポーツ'],
+  ['うんどうかい', '🏃', 'はしったり おどったりする がっこうの ぎょうじ', 'スポーツ'],
+  ['きょうそう', '🏁', 'はやさや ちからを くらべあう こと', 'スポーツ'],
+  ['れんしゅう', '🔁', 'できるように くりかえし やる こと', 'こころ'],
+  ['どりょく', '💪', 'めあてに むかって がんばる こと', 'こころ'],
+  ['ゆうき', '🦁', 'こわくても やってみようとする こころ', 'こころ'],
+  ['やくそく', '🤝', 'まもると きめた こと', 'こころ'],
+  ['うれしい', '😊', 'こころが ぽかぽかして よろこぶ きもち', 'きもち'],
+  ['かなしい', '😢', 'なみだが でそうな さみしい きもち', 'きもち'],
+  ['たのしい', '😄', 'わくわくして わらいたくなる きもち', 'きもち'],
+  ['こわい', '😨', 'どきどきして にげたくなる きもち', 'きもち'],
+  ['おどろく', '😲', 'びっくりして めが まるくなる こと', 'きもち'],
+  ['はずかしい', '😳', 'かおが あつくなって もじもじする きもち', 'きもち'],
+  ['くやしい', '😖', 'まけて ざんねんで、つぎは がんばりたい きもち', 'きもち'],
+  ['ほっとする', '😌', 'しんぱいが なくなって あんしんする こと', 'きもち'],
+  ['だから', '🔗', 'まえの ことが りゆうで、あとの ことが おきる つなぎことば', 'つなぎことば'],
+  ['しかし', '🔗', 'まえと ちがう ことを いう つなぎことば', 'つなぎことば'],
+  ['でも', '🔗', 'まえと ちがう ことを いう つなぎことば', 'つなぎことば'],
+  ['なぜなら', '❓', 'りゆうを あとで せつめいする つなぎことば', 'つなぎことば'],
+  ['やがて', '⏳', 'しばらくして あとに、という いみ', 'つなぎことば'],
+  ['それから', '⏭️', 'その あとで、という いみ', 'つなぎことば'],
+  ['そして', '🔗', 'ことを つづけて いう つなぎことば', 'つなぎことば'],
+  ['けれども', '🔗', 'まえと ちがう ことが おきる つなぎことば', 'つなぎことば'],
+  ['つまり', '💡', 'まとめて いうと、という いみ', 'つなぎことば'],
+  ['たとえば', '👉', 'れいを あげるときに つかう ことば', 'つなぎことば'],
+  ['りゆう', '❓', 'なぜ そうなるのかの わけ', 'べんきょう'],
+  ['けっか', '🏁', 'やった あとに どう なったか', 'べんきょう'],
+  ['ほうほう', '🛠️', 'やりかたの こと', 'べんきょう'],
+  ['ようす', '👀', 'ものの ありさまや みえかた', 'べんきょう'],
+  ['とくちょう', '✨', 'ほかと ちがう ところ', 'べんきょう'],
+  ['れきし', '📜', 'むかしから いままでの できごと', 'べんきょう'],
+  ['かがく', '🧪', 'ものを しらべる べんきょう', 'べんきょう'],
+  ['びじゅつ', '🎨', 'えや かたちで きれいな ものを つくる こと', 'べんきょう'],
+  ['おんがく', '🎵', 'うたや がっきの おと', 'べんきょう'],
+];
+
+// しりとりで出会った言葉も図鑑に登録できるよう、しりとりの全語彙に短い意味を持たせる
+const SHIRITORI_MEANINGS = {
+  'あいす': 'つめたくて あまい おやつ', 'あめ': 'あまくて ちいさい おかし',
+  'あひる': 'みずべで およぐ とり', 'あんぱん': 'あんこが はいった パン',
+  'いぬ': 'わんわん なく どうぶつ', 'いちご': 'あかくて あまい くだもの',
+  'いす': 'すわる ための どうぐ', 'うさぎ': 'みみが ながい どうぶつ',
+  'うま': 'はやく はしる どうぶつ', 'うみ': 'しおみずが ひろがる ところ',
+  'えんぴつ': 'もじや えを かく どうぐ', 'えび': 'うみに すむ あかい からだの いきもの',
+  'おにぎり': 'ごはんを にぎって つくる たべもの', 'おちゃ': 'はっぱから つくる のみもの',
+  'かめ': 'こうらを せおった のろい どうぶつ', 'かさ': 'あめの ひに さす どうぐ',
+  'かえる': 'ぴょんぴょん とぶ みどりの いきもの', 'かばん': 'ものを いれて もつ ふくろ',
+  'きのこ': 'じめんや きに はえる たべもの', 'きつね': 'しっぽが ふさふさの どうぶつ',
+  'きりん': 'くびが とても ながい どうぶつ', 'くるま': 'みちを はしる のりもの',
+  'くま': 'おおきくて つよい どうぶつ', 'くつ': 'あしに はく もの',
+  'くじら': 'うみで いちばん おおきい いきもの', 'けむし': 'ちょうに なる むし',
+  'こあら': 'きの うえで ねむる どうぶつ', 'こおり': 'みずが こおった もの',
+  'さかな': 'みずの なかを およぐ いきもの', 'さくら': 'はるに さく ピンクの はな',
+  'さる': 'きに のぼるのが じょうずな どうぶつ', 'しか': 'つのが ある どうぶつ',
+  'しまうま': 'しろと くろの しまもようの どうぶつ', 'しんぶん': 'ニュースが のっている かみ',
+  'すいか': 'なつに たべる おおきい くだもの', 'すし': 'ごはんに さかなを のせた たべもの',
+  'せんせい': 'おしえてくれる ひと', 'そら': 'あたまの うえに ひろがる ところ',
+  'そり': 'ゆきの うえを すべる のりもの', 'たまご': 'とりが うむ まるい もの',
+  'たこ': 'あしが 8ほんある うみの いきもの', 'ちょう': 'はねで ひらひら とぶ むし',
+  'ちーず': 'ぎゅうにゅうから つくる たべもの', 'つき': 'よるの そらに ひかる まるい もの',
+  'つみき': 'かたちを つんで あそぶ おもちゃ', 'てぶくろ': 'てに はめる もの',
+  'てんとうむし': 'あかくて くろい てんてんの むし', 'とり': 'はねが あって とぶ いきもの',
+  'とまと': 'あかくて まるい やさい', 'とけい': 'じかんを おしえる どうぐ',
+  'なす': 'むらさきいろの やさい', 'なっとう': 'まめを ねばねばに した たべもの',
+  'にんじん': 'オレンジいろの ながい やさい', 'にわとり': 'たまごを うむ とり',
+  'ぬいぐるみ': 'ぬので つくった おもちゃの どうぶつ', 'ねこ': 'にゃあと なく どうぶつ',
+  'ねずみ': 'ちいさくて しっぽが ながい どうぶつ', 'のこぎり': 'きを きる どうぐ',
+  'はな': 'きれいに さく しょくぶつ', 'はち': 'はちみつを つくる むし',
+  'はさみ': 'かみを きる どうぐ', 'ひこうき': 'そらを とぶ のりもの',
+  'ひよこ': 'にわとりの あかちゃん', 'ひつじ': 'もこもこの けの どうぶつ',
+  'ふね': 'うみを すすむ のりもの', 'ふくろう': 'よるに うごく とり',
+  'ふうせん': 'くうきを いれて ふくらませる もの', 'へび': 'あしが なくて はう いきもの',
+  'ほし': 'よるの そらで ひかる もの', 'ほん': 'もじや えが のっている もの',
+  'まくら': 'ねるとき あたまを のせる もの', 'まめ': 'ちいさくて まるい たべもの',
+  'みかん': 'オレンジいろの あまい くだもの', 'みつばち': 'はちみつを あつめる むし',
+  'みず': 'のんだり あらったりする もの', 'むし': 'あしが 6ほんある ちいさい いきもの',
+  'めがね': 'めに かけて よく みえる どうぐ', 'めろん': 'あまくて おおきい くだもの',
+  'もも': 'ピンクいろの あまい くだもの', 'もち': 'おこめを ついて つくる たべもの',
+  'やま': 'たかく もりあがった ところ', 'やさい': 'はたけで そだつ たべもの',
+  'ゆき': 'そらから ふる しろくて つめたい もの', 'よる': 'たいようが しずんだ あとの くらい じかん',
+  'よっと': 'かぜで すすむ ちいさい ふね', 'らくだ': 'せなかに こぶが ある どうぶつ',
+  'らっぱ': 'ふいて おとを だす がっき', 'らんどせる': 'しょうがくせいが せおう かばん',
+  'りんご': 'あかくて まるい くだもの', 'りす': 'しっぽが ふさふさの ちいさい どうぶつ',
+  'りぼん': 'かざりに むすぶ ひも', 'るーれっと': 'ぐるぐる まわして あそぶ もの',
+  'れもん': 'すっぱい きいろい くだもの', 'れんが': 'いえを つくる かたい ブロック',
+  'ろうそく': 'ひを ともして あかるくする もの', 'わに': 'くちが おおきい かわの どうぶつ',
+  'わたあめ': 'ふわふわで あまい おかし', 'がっこう': 'べんきょうを する ところ',
+  'ぎゅうにゅう': 'うしから とれる しろい のみもの', 'ぐらす': 'のみものを いれる うつわ',
+  'げーむ': 'あそびの こと', 'ごりら': 'おおきくて ちからもちの どうぶつ',
+  'ごはん': 'たべものの こと。おこめを たいもの', 'ざりがに': 'はさみが ある かわの いきもの',
+  'じてんしゃ': 'ペダルを こいで すすむ のりもの', 'ずぼん': 'あしに はく ふく',
+  'ぜりー': 'ぷるぷるした あまい おやつ', 'ぞう': 'はなが ながい おおきな どうぶつ',
+  'だるま': 'まるい かたちの にんぎょう', 'だんご': 'まるくて もちもちした たべもの',
+  'でんしゃ': 'せんろを はしる のりもの', 'でんわ': 'はなれた ひとと はなす どうぐ',
+  'どーなつ': 'あなが あいた あまい おかし', 'どんぐり': 'きの したに おちる ちいさい み',
+  'ばなな': 'きいろくて ながい くだもの', 'ばす': 'たくさんの ひとを のせる のりもの',
+  'びーだま': 'ガラスで できた まるい たま', 'びすけっと': 'さくさくした あまい おかし',
+  'ぶどう': 'むらさきの つぶが あつまった くだもの', 'ぶた': 'ぶうぶう なく どうぶつ',
+  'べっど': 'ねる ための たいらな もの', 'べんとう': 'はこに いれた たべもの',
+  'ぼうし': 'あたまに かぶる もの', 'ぼーる': 'まるくて ころがる もの',
+  'ぱんだ': 'しろと くろの くまの なかま', 'ぱん': 'こむぎこを やいて つくる たべもの',
+  'ぴあの': 'ゆびで ひく がっき', 'ぴーまん': 'みどりいろの やさい',
+  'ぷりん': 'たまごと ぎゅうにゅうの あまい おやつ', 'ぷーる': 'およぐ ための みずたまり',
+  'ぺんぎん': 'とべないけれど およげる とり', 'ぺん': 'もじを かく どうぐ',
+  'ぽてと': 'じめんの なかで そだつ やさい', 'ぽすと': 'てがみを いれる はこ',
+  'あさがお': 'あさに はなが さく しょくぶつ', 'いわ': 'おおきくて かたい いし',
+  'うんどうかい': 'はしったり おどったりする がっこうの ぎょうじ',
+  'えいせい': 'ちきゅうの まわりを まわる もの', 'おんがく': 'うたや がっきの おと',
+  'かがく': 'ものを しらべる べんきょう', 'きょうりゅう': 'むかし いた おおきな いきもの',
+  'くうき': 'まわりに ある めに みえない もの', 'こんちゅう': 'あしが 6ほんある むしの なかま',
+  'さばく': 'すなが ひろがる あつい ところ', 'しぜん': 'やまや かわ、きや いきものの こと',
+  'すいぞくかん': 'うみの いきものを みせる ところ', 'せいざ': 'ほしを つないで かたちに したもの',
+  'そらまめ': 'さやが そらを むく まめ', 'たいよう': 'ひるま ひかって あたたかくする ほし',
+  'ちきゅう': 'わたしたちが すんでいる ほし', 'てんき': 'はれや あめなど そらの ようす',
+  'としょかん': 'ほんを かりられる ところ', 'なみ': 'うみの みずが うごく もの',
+  'にじ': 'あめの あと そらに でる 7いろの もの', 'のうぎょう': 'やさいや おこめを そだてる しごと',
+  'はくぶつかん': 'めずらしい ものを あつめて みせる ところ',
+  'ひまわり': 'なつに さく おおきい きいろい はな', 'ふじさん': 'にほんで いちばん たかい やま',
+  'へいわ': 'あらそいが なくて おだやかな こと', 'ほうせき': 'きらきら ひかる たからもの',
+  'まつり': 'みんなで あつまって たのしむ ぎょうじ', 'みらい': 'これから くる じかん',
+  'むしめがね': 'ちいさい ものを おおきく みせる どうぐ', 'めだか': 'ちいさい かわの さかな',
+  'もみじ': 'あきに あかくなる はっぱ', 'やきゅう': 'ボールを うったり とったりする スポーツ',
+  'ゆうえんち': 'のりもので あそべる ところ', 'ようがん': 'やまから ながれでる あつい もの',
+  'りく': 'うみでは ない じめんの ところ', 'れきし': 'むかしから いままでの できごと',
+  'ろけっと': 'うちゅうへ とぶ のりもの', 'わかめ': 'うみに はえる みどりの しょくぶつ',
+  'がっき': 'おんがくを かなでる どうぐ', 'ぎんが': 'ほしが たくさん あつまった もの',
+  'ぐんて': 'てに はめる てぶくろの こと', 'げんき': 'からだが じょうぶで いきいきしている こと',
+  'ざっし': 'いろいろな きじが のっている ほん', 'じかん': 'ときの ながれ',
+  'ずかん': 'どうぶつや しょくぶつを しらべる ほん', 'ぞうきん': 'ふいて きれいに する ぬの',
+  'だいち': 'ひろい じめんの こと',
+  'でんき': 'あかりを つけたり きかいを うごかしたりする ちから',
+  'どうぶつ': 'いきものの なかま', 'ばいおりん': 'ゆみで ひく がっき',
+  'びじゅつ': 'えや かたちで きれいな ものを つくる こと',
+  'ぶんぼうぐ': 'えんぴつや ノートなど かく どうぐ', 'べんきょう': 'あたらしい ことを おぼえる こと',
+  'ぼうえんきょう': 'とおくの ものを おおきく みせる どうぐ',
+  'ぱそこん': 'もじを かいたり しらべたりする きかい',
+  'ぷらねたりうむ': 'ほしぞらを うつして みせる ところ', 'ぽすたー': 'かべに はる おおきい かみ',
+};
+
+// おんどくものがたりの語彙注釈（ONDOKU_KIDS / ONDOKU_ELEM と同じ並び順）
+// 未知語が文章の1割を超えると理解が崩れるため、注釈対象は1話に2〜3語だけに絞り、
+// 残りは身近な言葉で構成してある。タップすると意味と読み上げが出て、図鑑にも登録される。
+const ONDOKU_VOCAB_KIDS = [
+  [['にんじん', '🥕', 'オレンジいろの ながい やさい'], ['いっぱい', '🍽️', 'たくさん はいって もう はいらない こと']],
+  [['こうえん', '🌳', 'あそべる ひろい ところ'], ['ともだち', '🧒', 'なかよく あそぶ ひと']],
+  [['あめ', '🌧️', 'そらから ふる みず'], ['かえる', '🐸', 'ぴょんぴょん とぶ みどりの いきもの']],
+  [['まど', '🪟', 'ひかりや かぜを いれる あな'], ['ゆめ', '💭', 'ねむっているときに みる もの']],
+  [['えき', '🚉', 'でんしゃが とまる ところ'], ['おばあさん', '👵', 'としを とった おんなの ひと']],
+  [['いちご', '🍓', 'あかくて あまい くだもの'], ['あまくて', '🍬', 'あまい あじが すること']],
+  [['かめ', '🐢', 'こうらを せおった のろい どうぶつ'], ['そば', '📍', 'すぐ ちかくの こと']],
+  [['たいよう', '☀️', 'ひるま ひかって あたたかくする ほし'], ['げんき', '💪', 'からだが いきいきしている こと']],
+  [['ぞう', '🐘', 'はなが ながい おおきな どうぶつ'], ['せなか', '🎒', 'からだの うしろがわ']],
+  [['あかい', '🔴', 'あかい いろの こと'], ['ふうせん', '🎈', 'くうきを いれて ふくらませる もの']],
+  [['さかな', '🐟', 'みずの なかを およぐ いきもの'], ['きらきら', '✨', 'ひかって みえる ようす']],
+  [['パン', '🍞', 'こむぎこを やいて つくる たべもの'], ['におい', '👃', 'はなで かんじる もの']],
+  [['ちょう', '🦋', 'はねで ひらひら とぶ むし'], ['はね', '🪽', 'とぶための もの']],
+  [['よる', '🌙', 'たいようが しずんだ あとの くらい じかん'], ['ふくろう', '🦉', 'よるに うごく とり']],
+];
+const ONDOKU_VOCAB_ELEM = [
+  [['としょしつ', '📚', 'がっこうで ほんを よむ へや'], ['うちゅう', '🚀', 'ほしや ちきゅうが ある ひろい ところ'], ['ひみつ', '🤫', 'ひとに いわない こと']],
+  [['だから', '🔗', 'まえの ことが りゆうで、あとの ことが おきる つなぎことば'], ['ちゅうし', '🚫', 'やめる こと']],
+  [['きょり', '📏', 'ものと ものの あいだの ながさ'], ['にがて', '😣', 'うまく できなくて すきでない こと']],
+  [['はたけ', '🌾', 'やさいを そだてる ところ'], ['たね', '🌱', 'しょくぶつの あかちゃん'], ['やがて', '⏳', 'しばらくして あとに、という いみ']],
+  [['さかみち', '⛰️', 'かたむいた みち'], ['しかし', '🔗', 'まえと ちがう ことを いう つなぎことば'], ['おして', '🖐️', 'てで おして すすめる こと']],
+  [['けんびきょう', '🔬', 'ちいさい ものを おおきく みせる どうぐ'], ['きこう', '🍃', 'はっぱで いきをする ちいさい あな'], ['これ', '👉', 'ちかくに ある ものを さす ことば']],
+  [['にわ', '🌳', 'いえの まわりの じめん'], ['ずかん', '📚', 'どうぶつや しょくぶつを しらべる ほん'], ['なまえ', '🏷️', 'ものを よぶ ことば']],
+  [['きゅうしょく', '🍚', 'がっこうの ひるごはん'], ['それから', '⏭️', 'その あとで、という いみ']],
+  [['くも', '☁️', 'そらに うかぶ しろい もの'], ['かぜ', '💨', 'くうきが うごく もの'], ['やがて', '⏳', 'しばらくして あとに、という いみ']],
+  [['ダンボール', '📦', 'あつい かみで できた はこ'], ['その', '👉', 'すこし はなれた ものを さす ことば']],
+  [['はっぴょうかい', '🎹', 'みんなの まえで みせる あつまり'], ['おちついて', '😌', 'あわてずに ゆっくり'], ['だから', '🔗', 'まえの ことが りゆうで、あとの ことが おきる つなぎことば']],
+  [['あつかった', '📕', 'ページが たくさんある こと'], ['さいご', '🏁', 'いちばん おわり'], ['でも', '🔗', 'まえと ちがう ことを いう つなぎことば']],
+  [['なぜなら', '❓', 'りゆうを あとで せつめいする つなぎことば'], ['ゆき', '❄️', 'そらから ふる しろくて つめたい もの'], ['とけて', '🧊', 'こおりが みずに なる こと']],
+  [['ちず', '🗺️', 'とちの ようすを かいた もの'], ['そして', '🔗', 'ことを つづけて いう つなぎことば'], ['えらんで', '👆', 'いいものを とりだす こと']],
+  [['もけい', '🚀', 'ほんものに にせて つくった もの'], ['ぶひん', '⚙️', 'きかいを つくる ひとつひとつの もの'], ['しかし', '🔗', 'まえと ちがう ことを いう つなぎことば']],
+  [['かさ', '☂️', 'あめの ひに さす どうぐ'], ['けれども', '🔗', 'まえと ちがう ことが おきる つなぎことば'], ['やんで', '🌤️', 'ふるのが おわる こと']],
+];
+
+// 言葉の情報（絵文字・意味・分野）を引くための索引
+const WORD_INFO = new Map();
+function registerWordInfo(word, emoji, meaning, category) {
+  if (!WORD_INFO.has(word)) WORD_INFO.set(word, { word, emoji, meaning, category: category || 'そのほか' });
+}
+KOTOBA_KIDS.forEach(([w, e, m, c]) => registerWordInfo(w, e, m, c));
+KOTOBA_ELEM.forEach(([w, e, m, c]) => registerWordInfo(w, e, m, c));
+SHIRITORI_ELEM.forEach(([w, e]) => registerWordInfo(w, e, SHIRITORI_MEANINGS[w] || '', 'しりとり'));
+ONDOKU_VOCAB_KIDS.concat(ONDOKU_VOCAB_ELEM).flat()
+  .forEach(([w, e, m]) => registerWordInfo(w, e, m, 'おはなし'));
+
+/* ことばずかん（localStorage保存。既存キー manabi-course / manabi-stars / manabi-muted と衝突しない） */
+const ZUKAN_KEY = 'manabi-kotoba-zukan';
+function loadZukan() {
+  try {
+    const raw = localStorage.getItem(ZUKAN_KEY);
+    const data = raw ? JSON.parse(raw) : {};
+    return (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
+  } catch (e) { return {}; }
+}
+function saveZukan(data) {
+  try { localStorage.setItem(ZUKAN_KEY, JSON.stringify(data)); } catch (e) { /* 保存できなくても遊べる */ }
+}
+// 出会った・正解した言葉を図鑑に登録する。新しく増えたら true を返す
+function collectWord(word, emoji, meaning, category) {
+  const info = WORD_INFO.get(word) || { word, emoji: emoji || '🔤', meaning: meaning || '', category: category || 'そのほか' };
+  const data = loadZukan();
+  const isNew = !data[word];
+  if (isNew) {
+    data[word] = { emoji: emoji || info.emoji, meaning: meaning || info.meaning, category: category || info.category, n: 1 };
+  } else {
+    data[word].n = (data[word].n || 1) + 1;
+    if (!data[word].meaning && (meaning || info.meaning)) data[word].meaning = meaning || info.meaning;
+  }
+  saveZukan(data);
+  refreshZukanButton();
+  if (isNew) celebrateNewWord(word, emoji || info.emoji);
+  return isNew;
+}
+function zukanCount() {
+  return Object.keys(loadZukan()).length;
+}
+function refreshZukanButton() {
+  const el = document.getElementById('zukan-count');
+  if (el) el.textContent = `あつめた ことば ${zukanCount()}こ`;
+}
+function renderZukan() {
+  const data = loadZukan();
+  const words = Object.keys(data).sort((a, b) =>
+    (data[a].category || '').localeCompare(data[b].category || '', 'ja') || a.localeCompare(b, 'ja'));
+  const starsEl = document.getElementById('zukan-stars');
+  if (starsEl) starsEl.textContent = totalStars;
+  const summary = document.getElementById('zukan-summary');
+  if (summary) {
+    summary.textContent = words.length === 0
+      ? 'まだ ことばが あつまって いないよ。しりとり・ことばあつめ・おんどくで ことばに であうと、ここに たまっていくよ📚'
+      : `あつめた ことばは ${words.length}こ！しっている ことばが ふえると、おはなしが もっと よく わかるように なるよ📚`;
+  }
+  const grid = document.getElementById('zukan-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  if (words.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'zukan-empty';
+    empty.textContent = '🧺 まずは「ことばあつめ」や「しりとりリレー」で あそんでみよう！';
+    grid.appendChild(empty);
+    return;
+  }
+  words.forEach((word) => {
+    const entry = data[word];
+    const card = document.createElement('div');
+    card.className = 'zukan-card';
+    const emojiEl = document.createElement('span');
+    emojiEl.className = 'zukan-emoji';
+    emojiEl.textContent = entry.emoji || '🔤';
+    const wordEl = document.createElement('span');
+    wordEl.className = 'zukan-word';
+    wordEl.textContent = word;
+    const meaningEl = document.createElement('span');
+    meaningEl.className = 'zukan-meaning';
+    meaningEl.textContent = entry.meaning || '';
+    const catEl = document.createElement('span');
+    catEl.className = 'zukan-cat';
+    catEl.textContent = entry.category || 'そのほか';
+    const speakBtn = document.createElement('button');
+    speakBtn.className = 'zukan-speak-btn';
+    speakBtn.textContent = '🔊 きく';
+    speakBtn.addEventListener('click', () =>
+      speakJapanese(entry.meaning ? `${word}。${entry.meaning}` : word));
+    card.appendChild(emojiEl);
+    card.appendChild(wordEl);
+    card.appendChild(meaningEl);
+    card.appendChild(catEl);
+    card.appendChild(speakBtn);
+    grid.appendChild(card);
+  });
+}
+function showZukan() {
+  runCustomCleanup();
+  renderZukan();
+  showScreen('screen-zukan');
+}
+
+/* ことばあつめ: 絵・場面・意味から言葉を選ぶ／言葉から意味を選ぶ語彙クイズ */
+// 純粋関数: 1問を作る。type は 'emoji'（絵→言葉）/ 'meaning'（意味→言葉）/ 'word'（言葉→意味）
+function genKotobaQuestion(pool, target, choiceCount) {
+  const type = pick(['emoji', 'meaning', 'word']);
+  const sameCat = shuffle(pool.filter((w) => w[0] !== target[0] && w[3] === target[3]));
+  const others = shuffle(pool.filter((w) => w[0] !== target[0] && w[3] !== target[3]));
+  const distractors = [];
+  for (const w of sameCat.concat(others)) {
+    if (distractors.length >= choiceCount - 1) break;
+    // 意味が同じ選択肢（例: しかし／でも）が並ぶと正解が2つになるので除く
+    if (type === 'word' && (w[2] === target[2] || distractors.some((d) => d[2] === w[2]))) continue;
+    if (!distractors.some((d) => d[0] === w[0])) distractors.push(w);
+  }
+  const choices = shuffle([target, ...distractors]);
+  return { type, target, choices, answer: target[0] };
+}
+
+let kotobaState = null;
+
+function startKotoba() {
+  const pool = course === 'kids' ? KOTOBA_KIDS : KOTOBA_ELEM;
+  kotobaState = {
+    idx: 0, pool,
+    targets: shuffle(pool).slice(0, QUESTIONS_PER_SET),
+    current: null, lock: false, timer: null, newWords: 0,
+  };
+  customCleanup = () => {
+    if (kotobaState && kotobaState.timer) clearTimeout(kotobaState.timer);
+    kotobaState = null;
+    stopSpeaking();
+  };
+  renderKotoba();
+  setFeedback(course === 'kids'
+    ? 'えや いみを 見て、ことばを あつめよう！あつめた ことばは ずかんに たまるよ📚'
+    : 'しっている ことばを ふやそう！あつめた ことばは ずかんに たまるよ📚', '');
+}
+
+function renderKotoba() {
+  const st = kotobaState;
+  if (!st) return;
+  st.lock = false;
+  const target = st.targets[st.idx];
+  const q = genKotobaQuestion(st.pool, target, course === 'kids' ? 3 : 4);
+  st.current = q;
+  $('#progress').textContent = `だい ${st.idx + 1} もん ／ ${QUESTIONS_PER_SET} もん`;
+  let sceneHtml = '';
+  if (q.type === 'emoji') {
+    sceneHtml = `<span class="kotoba-scene"><span class="kotoba-scene-emoji">${target[1]}</span>この えの ことばは どれ？</span>`;
+  } else if (q.type === 'meaning') {
+    sceneHtml = `<span class="kotoba-scene">「${target[2]}」<br>この いみの ことばは どれ？</span>`;
+  } else {
+    sceneHtml = `<span class="kotoba-scene"><span class="kotoba-scene-emoji">${target[1]}</span>「${target[0]}」の いみは どれ？</span>`;
+  }
+  $('#question').innerHTML =
+    `<span class="prompt">🧺 ことばあつめ</span>` +
+    `<span class="stage-label">${kokugoStageLabel('kotoba')}</span>` +
+    sceneHtml;
+  const box = $('#choices');
+  box.className = 'choices kotoba-mode';
+  box.innerHTML = '';
+  const speakBtn = document.createElement('button');
+  speakBtn.className = 'choice-btn speak-btn';
+  speakBtn.textContent = '🔊 もんだいを きく';
+  speakBtn.addEventListener('click', () => {
+    if (q.type === 'emoji') speakJapanese(`この えの ことばは どれ？ ${q.choices.map((w) => w[0]).join('、')}`);
+    else if (q.type === 'meaning') speakJapanese(`${target[2]}。この いみの ことばは どれ？ ${q.choices.map((w) => w[0]).join('、')}`);
+    else speakJapanese(`${target[0]}の いみは どれ？ ${q.choices.map((w) => w[2]).join('。')}`);
+  });
+  box.appendChild(speakBtn);
+  q.choices.forEach((w) => {
+    const btn = document.createElement('button');
+    if (q.type === 'word') {
+      btn.className = 'choice-btn meaning-choice';
+      btn.textContent = w[2];
+    } else {
+      btn.className = 'choice-btn word-choice';
+      btn.innerHTML = `<span class="word-emoji">${w[1]}</span><span>${w[0]}</span>`;
+    }
+    btn.addEventListener('click', () => answerKotoba(btn, w));
+    box.appendChild(btn);
+  });
+}
+
+function answerKotoba(btn, word) {
+  const st = kotobaState;
+  if (!st || st.lock || btn.classList.contains('wrong')) return;
+  const q = st.current;
+  const target = q.target;
+  if (word[0] === q.answer) {
+    st.lock = true;
+    btn.classList.add('correct');
+    totalStars++;
+    earnedThisSet++;
+    saveStars();
+    soundCorrect();
+    const isNew = collectWord(target[0], target[1], target[2], target[3]);
+    if (isNew) st.newWords++;
+    speakJapanese(`${target[0]}。${target[2]}`);
+    setFeedback(
+      `${pick(PRAISES)}「${target[0]}」は ${target[2]}、だね！` +
+      (isNew ? ' 📚 ことばずかんに とうろく！' : ' 📚 ずかんの ことばに また であったね！'),
+      'good'
+    );
+    st.timer = setTimeout(() => {
+      if (kotobaState !== st) return;
+      st.idx++;
+      if (st.idx >= QUESTIONS_PER_SET) {
+        const newWords = st.newWords;
+        kotobaState = null;
+        finishCustomSet(
+          earnedThisSet === QUESTIONS_PER_SET
+            ? 'ことばを ぜんぶ あつめられた！かんぺきだね！🏆'
+            : `${QUESTIONS_PER_SET}もん おわったよ！`,
+          `あたらしく あつめた ことば ${newWords}こ。ずかんには ぜんぶで ${zukanCount()}こ たまっているよ📚`
+        );
+      } else {
+        renderKotoba();
+        setFeedback('つぎの ことばを あつめよう', '');
+      }
+    }, 1900);
+  } else {
+    btn.classList.add('wrong');
+    btn.disabled = true;
+    soundTry();
+    // ヒント: 分野と最初の文字で支える（自信を削らない）
+    setFeedback(
+      `おしい！ヒント：${target[3]}の ことばで、「${target[0][0]}」から はじまるよ。もういちど やってみよう💪`,
+      'try'
+    );
+  }
+}
+
+
 /* ============ イベント ============ */
 document.querySelectorAll('.course-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -1679,6 +3350,8 @@ document.querySelectorAll('.game-card').forEach((card) => {
 });
 
 $('#back-btn').addEventListener('click', () => { runCustomCleanup(); showScreen('screen-top'); });
+$('#zukan-btn').addEventListener('click', () => showZukan());
+$('#zukan-back-btn').addEventListener('click', () => { stopSpeaking(); refreshZukanButton(); showScreen('screen-top'); });
 $('#retry-btn').addEventListener('click', () => startGame(currentGame));
 $('#home-btn').addEventListener('click', () => { runCustomCleanup(); showScreen('screen-top'); });
 
@@ -1686,6 +3359,7 @@ const muteBtn = $('#mute-btn');
 function refreshMute() { muteBtn.textContent = muted ? '🔇' : '🔊'; }
 muteBtn.addEventListener('click', () => {
   muted = !muted;
+  if (muted) stopSpeaking();
   localStorage.setItem('manabi-muted', muted ? '1' : '0');
   refreshMute();
   if (!muted) tone(660, 0, 0.1);
@@ -1694,5 +3368,8 @@ muteBtn.addEventListener('click', () => {
 /* ============ 初期化 ============ */
 refreshCourseButtons();
 refreshMute();
+refreshZukanButton();
+loadSeenUnlocks();
 saveStars();
+renderIsland();
 showScreen('screen-top');
